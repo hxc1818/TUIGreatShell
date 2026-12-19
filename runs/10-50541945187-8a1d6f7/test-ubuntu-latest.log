@@ -1,0 +1,61 @@
+[1m[92m    Updating[0m crates.io index
+[1m[92m   Compiling[0m great-protocol v0.1.0 (/home/runner/work/TUIGreatShell/TUIGreatShell/crates/protocol)
+[1m[92m   Compiling[0m great-tui v0.1.0 (/home/runner/work/TUIGreatShell/TUIGreatShell/crates/tui)
+[1m[92m   Compiling[0m great-core v0.1.0 (/home/runner/work/TUIGreatShell/TUIGreatShell/crates/core)
+[1m[92m   Compiling[0m great-cli v0.1.0 (/home/runner/work/TUIGreatShell/TUIGreatShell/crates/cli)
+[1m[92m    Finished[0m `test` profile [unoptimized + debuginfo] target(s) in 5.04s
+[1m[92m     Running[0m unittests src/main.rs (target/debug/build/great-cli/382c8700e3b849f2/out/great-382c8700e3b849f2)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[92m     Running[0m unittests src/lib.rs (target/debug/build/great-core/e554d7fe833f3a9f/out/great_core-e554d7fe833f3a9f)
+
+running 11 tests
+test context::tests::prunes_old_results_and_restores_in_place ... ok
+test orchestrator::board::tests::cursor_reads_only_new_messages ... ok
+test context::tests::second_prune_skips_stubs_and_protected_results ... ok
+test orchestrator::board::tests::parses_mentions ... ok
+test orchestrator::board::tests::mention_notification_respects_read_access ... ok
+test config::tests::parses_provider_config ... ok
+test orchestrator::board::tests::write_requires_readwrite_access ... ok
+test tools::todolist::tests::add_update_and_render ... ok
+test tools::todolist::tests::unknown_id_is_an_error ... ok
+test orchestrator::names::tests::allocates_unique_names ... ok
+test provider::openai::tests::accumulates_tool_call_deltas ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[92m     Running[0m unittests src/lib.rs (target/debug/build/great-protocol/be8fe8fea40a1158/out/great_protocol-be8fe8fea40a1158)
+
+running 2 tests
+test tests::text_joins_parts ... ok
+test tests::message_round_trips_json ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[92m     Running[0m unittests src/lib.rs (target/debug/build/great-tui/1849bfbef720b408/out/great_tui-1849bfbef720b408)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[92m   Doc-tests[0m great_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[92m   Doc-tests[0m great_protocol
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[92m   Doc-tests[0m great_tui
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
