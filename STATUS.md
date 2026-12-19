@@ -1,8 +1,8 @@
 # CI status
 
-- Latest run number: 8
-- Commit: 026359939f3bd2251d91fa20e5edda9ead685738
-- Date (UTC): 2026-12-19 21:24:30
+- Latest run number: 9
+- Commit: 33642cde8cb4adb4541011bc81c50cd27989dd2d
+- Date (UTC): 2026-12-19 21:27:32
 - Conclusion: failure
-- Workflow run: https://github.com/hxc1818/TUIGreatShell/actions/runs/50541359265
-- Artifacts: runs/8-50541359265-0263599/
+- Workflow run: https://github.com/hxc1818/TUIGreatShell/actions/runs/50541710212
+- Artifacts: runs/9-50541710212-33642cd/
