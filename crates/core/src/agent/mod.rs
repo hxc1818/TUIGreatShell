@@ -108,6 +108,8 @@ pub struct Agent {
     wake_tx: mpsc::UnboundedSender<WakeEvent>,
     wake_rx: mpsc::UnboundedReceiver<WakeEvent>,
     pending_wakes: Vec<WakeEvent>,
+    step_count: usize,
+    last_compaction_step: Option<usize>,
     identity: Option<AgentIdentity>,
     always_allowed: HashSet<String>,
 }
@@ -137,6 +139,8 @@ impl Agent {
             wake_tx,
             wake_rx,
             pending_wakes: Vec::new(),
+            step_count: 0,
+            last_compaction_step: None,
             identity: None,
             always_allowed: HashSet::new(),
         }
@@ -218,6 +222,7 @@ impl Agent {
         let mut nudges = 0usize;
 
         for _step in 0..self.options.max_steps {
+            self.step_count += 1;
             let pending = std::mem::take(&mut self.pending_wakes);
             for event in pending {
                 self.push(Message::user(event.render()));
@@ -838,9 +843,17 @@ impl Agent {
         F: FnMut(&AgentEvent),
     {
         let before = context::messages_chars(&self.messages);
-        let (limit, trigger, target) = self.context_budget();
+        let (limit, trigger, mut target) = self.context_budget();
         if before < trigger {
             return Ok(());
+        }
+        let regrowing = self
+            .last_compaction_step
+            .map(|step| self.step_count.saturating_sub(step) < 4)
+            .unwrap_or(false);
+        if regrowing {
+            target /= 2;
+            self.push(Message::user(prompts::GROWTH_WARNING));
         }
 
         let breakdown = context::messages_breakdown(&self.messages);
@@ -903,6 +916,7 @@ impl Agent {
             before_chars: before,
             after_chars: after,
         });
+        self.last_compaction_step = Some(self.step_count);
         Ok(())
     }
 
