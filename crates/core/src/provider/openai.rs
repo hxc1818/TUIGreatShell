@@ -70,7 +70,10 @@ impl OpenAiCompatClient {
             builder = builder.header(name.as_str(), value.as_str());
         }
 
-        let response = builder.send().await.context("sending chat completion request")?;
+        let response = builder
+            .send()
+            .await
+            .context("sending chat completion request")?;
         let status = response.status();
         if !status.is_success() {
             let text = response.text().await.unwrap_or_default();

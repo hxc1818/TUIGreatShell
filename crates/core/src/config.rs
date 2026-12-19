@@ -76,10 +76,12 @@ pub struct ProviderConfig {
 impl ProviderConfig {
     /// Resolve the API key, supporting `env:VAR` references.
     pub fn resolved_api_key(&self) -> Option<String> {
-        self.api_key.as_ref().and_then(|key| match key.strip_prefix("env:") {
-            Some(var) => env::var(var).ok().filter(|value| !value.is_empty()),
-            None => Some(key.clone()),
-        })
+        self.api_key
+            .as_ref()
+            .and_then(|key| match key.strip_prefix("env:") {
+                Some(var) => env::var(var).ok().filter(|value| !value.is_empty()),
+                None => Some(key.clone()),
+            })
     }
 }
 
