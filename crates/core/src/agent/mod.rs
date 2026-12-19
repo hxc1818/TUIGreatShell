@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use crate::{
     approval::{ApprovalDecision, ApprovalRequest, Approver},
+    context,
     prompts,
     provider::{openai::OpenAiCompatClient, ChatRequest, StreamEvent},
     session::{SessionEvent, SessionLog},
@@ -74,6 +75,7 @@ pub struct Agent {
     tool_context: ToolContext,
     session: Option<SessionLog>,
     messages: Vec<Message>,
+    context: context::ContextManager,
     always_allowed: HashSet<String>,
 }
 
@@ -95,6 +97,7 @@ impl Agent {
             tool_context,
             session,
             messages,
+            context: context::ContextManager::new(),
             always_allowed: HashSet::new(),
         }
     }
@@ -113,6 +116,10 @@ impl Agent {
         let mut nudges = 0usize;
 
         for _step in 0..self.options.max_steps {
+            if context::messages_chars(&self.messages) > context::DEFAULT_PRUNE_AFTER_CHARS {
+                self.context
+                    .prune(&mut self.messages, context::DEFAULT_KEEP_RECENT_TOOL_RESULTS);
+            }
             let request = ChatRequest {
                 model: self.options.model.clone(),
                 messages: self.messages.clone(),
@@ -207,6 +214,33 @@ impl Agent {
                         summary: summary.clone(),
                     });
                     outcome = Some(TurnOutcome { status, summary });
+                    continue;
+                }
+
+                if call.name == "reread" {
+                    let arguments: Value =
+                        serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
+                    let id = arguments
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    let output = match self.context.restore(&mut self.messages, &id) {
+                        Ok(chars) => ToolOutput::ok(format!(
+                            "restored {id} ({chars} chars) at its original position"
+                        )),
+                        Err(error) => ToolOutput::error(format!("{error:#}")),
+                    };
+                    self.context.protect_result(&call.id);
+                    results.push(ContentPart::ToolResult {
+                        call_id: call.id.clone(),
+                        content: output.content.clone(),
+                        is_error: output.is_error,
+                    });
+                    on_event(&AgentEvent::ToolResult {
+                        name: call.name.clone(),
+                        output,
+                    });
                     continue;
                 }
 

@@ -3,6 +3,7 @@
 pub mod agent;
 pub mod approval;
 pub mod config;
+pub mod context;
 pub mod prompts;
 pub mod provider;
 pub mod session;

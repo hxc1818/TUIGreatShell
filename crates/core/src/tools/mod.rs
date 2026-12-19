@@ -3,6 +3,7 @@
 pub mod edit;
 pub mod finish;
 pub mod read;
+pub mod reread;
 pub mod shell;
 pub mod write;
 
@@ -64,6 +65,7 @@ pub fn specs() -> Vec<ToolSpec> {
         write::spec(),
         edit::spec(),
         shell::spec(),
+        reread::spec(),
         finish::spec(),
     ]
 }
@@ -75,6 +77,7 @@ pub async fn execute(name: &str, args: Value, ctx: &ToolContext) -> ToolOutput {
         "write" => write::run(args, ctx).await,
         "edit" => edit::run(args, ctx).await,
         "shell" => shell::run(args, ctx).await,
+        "reread" => ToolOutput::error("reread is handled by the agent loop"),
         "call_finish" => ToolOutput::ok("turn finished"),
         other => ToolOutput::error(format!("unknown tool `{other}`")),
     }
