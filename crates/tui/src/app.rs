@@ -1,6 +1,10 @@
 //! Application state for the GreatShell TUI.
 
-use std::{collections::VecDeque, ops::Range, path::{Path, PathBuf}};
+use std::{
+    collections::VecDeque,
+    ops::Range,
+    path::{Path, PathBuf},
+};
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use great_core::{
@@ -344,7 +348,12 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(provider: String, model: String, session_label: String, models: Vec<String>) -> Self {
+    pub fn new(
+        provider: String,
+        model: String,
+        session_label: String,
+        models: Vec<String>,
+    ) -> Self {
         let session_label = Path::new(&session_label)
             .file_name()
             .and_then(|name| name.to_str())
