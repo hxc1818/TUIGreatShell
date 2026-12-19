@@ -3,7 +3,7 @@
 
 [agent]
 provider = "opencodego"
-model = "glm-5.1"
+model = "glm-5.3"
 
 [providers.custom]
 base_url = "https://api.example.com/v1"
@@ -12,8 +12,20 @@ models = [
   { id = "my-model", context = 200000, max_output = 32000, supports_tools = true },
 ]
 
+# OpenCode Zen (pay-as-you-go balance).
+[providers.opencode]
+base_url = "https://opencode.ai/inference/openai/v1"
+api_key = "env:OPENCODE_API_KEY"
+# Omit `models` and pass --model, or list them:
+# models = [{ id = "big-pickle", context = 200000, max_output = 32000 }]
+
+# OpenCode Go subscription. The Go endpoint requires the session header.
 [providers.opencodego]
-# Local OpenCode Go proxy (for example `bizkut/opencode-proxy`) on port 8787.
-base_url = "http://127.0.0.1:8787/v1"
-api_key = "unused"
-# Omit `models` to discover them from /v1/models.
+base_url = "https://opencode.ai/inference/go/openai/v1"
+api_key = "env:OPENCODE_API_KEY"
+extra_headers = { "x-opencode-session" = "greatshell-session" }
+# Alternatively point at a local proxy (for example bizkut/opencode-proxy):
+# base_url = "http://127.0.0.1:8787/v1"
+# api_key = "unused"
+
+# The websearch tool reads JINA_API_KEY from the environment.
