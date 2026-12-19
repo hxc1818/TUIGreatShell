@@ -1,0 +1,29 @@
+Diff in /home/runner/work/TUIGreatShell/TUIGreatShell/crates/core/src/config.rs:76:
+ impl ProviderConfig {
+     /// Resolve the API key, supporting `env:VAR` references.
+     pub fn resolved_api_key(&self) -> Option<String> {
+-        self.api_key.as_ref().and_then(|key| match key.strip_prefix("env:") {
+-            Some(var) => env::var(var).ok().filter(|value| !value.is_empty()),
+-            None => Some(key.clone()),
+-        })
++        self.api_key
++            .as_ref()
++            .and_then(|key| match key.strip_prefix("env:") {
++                Some(var) => env::var(var).ok().filter(|value| !value.is_empty()),
++                None => Some(key.clone()),
++            })
+     }
+ }
+ 
+Diff in /home/runner/work/TUIGreatShell/TUIGreatShell/crates/core/src/provider/openai.rs:70:
+             builder = builder.header(name.as_str(), value.as_str());
+         }
+ 
+-        let response = builder.send().await.context("sending chat completion request")?;
++        let response = builder
++            .send()
++            .await
++            .context("sending chat completion request")?;
+         let status = response.status();
+         if !status.is_success() {
+             let text = response.text().await.unwrap_or_default();
