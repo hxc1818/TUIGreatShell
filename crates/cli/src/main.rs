@@ -84,6 +84,7 @@ async fn main() -> Result<()> {
 struct AgentSetup {
     provider_name: String,
     model_id: String,
+    models: Vec<String>,
     context_tokens: Option<u64>,
     client: OpenAiCompatClient,
     session: Option<SessionLog>,
@@ -126,6 +127,11 @@ fn prepare_agent(
         }
     };
 
+    let models: Vec<String> = provider_config
+        .models
+        .as_ref()
+        .map(|models| models.iter().map(|model| model.id.clone()).collect())
+        .unwrap_or_default();
     let context_tokens = provider_config
         .models
         .as_ref()
@@ -136,6 +142,7 @@ fn prepare_agent(
     Ok(AgentSetup {
         provider_name,
         model_id,
+        models,
         context_tokens,
         client,
         session,
@@ -235,6 +242,7 @@ async fn run_tui(config_path: Option<&Path>, args: TuiArgs) -> Result<()> {
     let AgentSetup {
         provider_name,
         model_id,
+        models,
         context_tokens,
         client,
         session,
@@ -252,6 +260,7 @@ async fn run_tui(config_path: Option<&Path>, args: TuiArgs) -> Result<()> {
     great_tui::run(great_tui::TuiOptions {
         provider: provider_name,
         model: model_id,
+        models,
         session_label,
         client,
         context_tokens,

@@ -51,6 +51,7 @@ use crate::{
 pub struct TuiOptions {
     pub provider: String,
     pub model: String,
+    pub models: Vec<String>,
     pub session_label: String,
     pub client: OpenAiCompatClient,
     pub context_tokens: Option<u64>,
@@ -63,6 +64,7 @@ pub async fn run(options: TuiOptions) -> Result<()> {
     let TuiOptions {
         provider,
         model,
+        models,
         session_label,
         client,
         context_tokens,
@@ -90,7 +92,7 @@ pub async fn run(options: TuiOptions) -> Result<()> {
 
     let agent_task = tokio::spawn(agent::run_agent(agent, command_rx, event_tx));
 
-    let mut app = App::new(provider, model, session_label);
+    let mut app = App::new(provider, model, session_label, models);
 
     install_panic_hook();
     let mut guard = TerminalGuard::enter()?;

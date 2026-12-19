@@ -1,6 +1,6 @@
 //! Application state for the GreatShell TUI.
 
-use std::{collections::VecDeque, ops::Range, path::Path};
+use std::{collections::VecDeque, ops::Range, path::{Path, PathBuf}};
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use great_core::{
@@ -17,6 +17,9 @@ use crate::{input::Input, wrap::wrap};
 #[derive(Debug)]
 pub enum UiCommand {
     Submit(String),
+    SwitchModel(String),
+    Resume(PathBuf),
+    NewSession,
     Quit,
 }
 
@@ -38,6 +41,8 @@ pub enum UiEvent {
         request: AskRequest,
         reply: oneshot::Sender<Option<String>>,
     },
+    ModelChanged(String),
+    SessionChanged(String),
     Status(String),
 }
 
@@ -322,6 +327,7 @@ pub struct PendingQuestion {
 pub struct App {
     pub provider: String,
     pub model: String,
+    pub models: Vec<String>,
     pub session_label: String,
     pub transcript: Transcript,
     pub input: Input,
@@ -332,12 +338,13 @@ pub struct App {
     pub dirty: bool,
     pub approval: Option<PendingApproval>,
     pub questions: VecDeque<PendingQuestion>,
+    pub resume_candidates: Vec<PathBuf>,
     pub todos: Vec<String>,
     pub task_hints: Vec<String>,
 }
 
 impl App {
-    pub fn new(provider: String, model: String, session_label: String) -> Self {
+    pub fn new(provider: String, model: String, session_label: String, models: Vec<String>) -> Self {
         let session_label = Path::new(&session_label)
             .file_name()
             .and_then(|name| name.to_str())
@@ -346,6 +353,7 @@ impl App {
         Self {
             provider,
             model,
+            models,
             session_label,
             transcript: Transcript::new(),
             input: Input::new(),
@@ -356,6 +364,7 @@ impl App {
             dirty: true,
             approval: None,
             questions: VecDeque::new(),
+            resume_candidates: Vec::new(),
             todos: Vec::new(),
             task_hints: Vec::new(),
         }
@@ -408,6 +417,22 @@ impl App {
                     self.input.clear();
                     self.status = "the agent asks a question".to_string();
                 }
+            }
+            UiEvent::ModelChanged(model) => {
+                self.model = model;
+                self.status = format!("model: {}", self.model);
+            }
+            UiEvent::SessionChanged(label) => {
+                self.session_label = Path::new(&label)
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .map(str::to_string)
+                    .unwrap_or(label);
+                self.transcript.push_block(
+                    BlockKind::Separator,
+                    format!("session: {}", self.session_label),
+                );
+                self.status = "session switched".to_string();
             }
             UiEvent::Status(text) => self.status = text,
         }
@@ -678,6 +703,10 @@ impl App {
         if text.is_empty() {
             return;
         }
+        if text.starts_with('/') {
+            self.handle_slash(text.trim_start_matches('/').trim(), commands);
+            return;
+        }
         self.transcript.push_block(BlockKind::User, text.clone());
         self.transcript.follow_tail();
         match commands.try_send(UiCommand::Submit(text)) {
@@ -692,6 +721,87 @@ impl App {
                 );
                 self.status = "agent is not available".to_string();
             }
+        }
+    }
+
+    fn handle_slash(&mut self, command: &str, commands: &mpsc::Sender<UiCommand>) {
+        let mut parts = command.splitn(2, char::is_whitespace);
+        let name = parts.next().unwrap_or_default();
+        let argument = parts.next().unwrap_or_default().trim();
+        match name {
+            "" | "help" => {
+                self.transcript.push_block(
+                    BlockKind::Separator,
+                    "commands: /model [id] · /resume [n] · /new · /help",
+                );
+                self.status = "slash commands".to_string();
+            }
+            "model" => {
+                if argument.is_empty() {
+                    let list = if self.models.is_empty() {
+                        "(no models configured)".to_string()
+                    } else {
+                        self.models.join(", ")
+                    };
+                    self.status = format!("models: {list}  ·  use /model <id>");
+                } else if self.models.is_empty()
+                    || self.models.iter().any(|model| model.as_str() == argument)
+                {
+                    match commands.try_send(UiCommand::SwitchModel(argument.to_string())) {
+                        Ok(()) => self.status = format!("switching to {argument}..."),
+                        Err(_) => self.status = "agent is not available".to_string(),
+                    }
+                } else {
+                    self.status = format!("unknown model `{argument}`; use /model to list");
+                }
+            }
+            "resume" => {
+                if argument.is_empty() {
+                    match list_sessions() {
+                        Ok(sessions) => {
+                            self.resume_candidates = sessions;
+                            if self.resume_candidates.is_empty() {
+                                self.status = "no sessions found".to_string();
+                                return;
+                            }
+                            let lines: Vec<String> = self
+                                .resume_candidates
+                                .iter()
+                                .enumerate()
+                                .map(|(index, path)| format!("{}. {}", index + 1, file_label(path)))
+                                .collect();
+                            self.transcript.push_block(
+                                BlockKind::Separator,
+                                format!(
+                                    "sessions (newest first):\n{}\nuse /resume <n>",
+                                    lines.join("\n")
+                                ),
+                            );
+                        }
+                        Err(error) => self.status = format!("could not list sessions: {error}"),
+                    }
+                } else {
+                    let index = match argument.parse::<usize>() {
+                        Ok(index) if index > 0 => index,
+                        _ => {
+                            self.status = "usage: /resume <number from the list>".to_string();
+                            return;
+                        }
+                    };
+                    match self.resume_candidates.get(index - 1) {
+                        Some(path) => match commands.try_send(UiCommand::Resume(path.clone())) {
+                            Ok(()) => self.status = "resuming...".to_string(),
+                            Err(_) => self.status = "agent is not available".to_string(),
+                        },
+                        None => self.status = "no such session; run /resume to list".to_string(),
+                    }
+                }
+            }
+            "new" => match commands.try_send(UiCommand::NewSession) {
+                Ok(()) => self.status = "starting a new session...".to_string(),
+                Err(_) => self.status = "agent is not available".to_string(),
+            },
+            other => self.status = format!("unknown command /{other}; try /help"),
         }
     }
 }
@@ -709,6 +819,36 @@ fn truncate(text: &str, limit: usize) -> String {
     out
 }
 
+/// Existing session logs, newest first.
+fn list_sessions() -> std::io::Result<Vec<PathBuf>> {
+    let dir = great_core::session::default_session_dir();
+    if !dir.exists() {
+        return Ok(Vec::new());
+    }
+    let mut entries: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    for entry in std::fs::read_dir(&dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
+            continue;
+        }
+        let modified = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        entries.push((modified, path));
+    }
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+    Ok(entries.into_iter().map(|(_, path)| path).collect())
+}
+
+fn file_label(path: &Path) -> String {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("session")
+        .to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -718,7 +858,33 @@ mod tests {
             "test".to_string(),
             "model".to_string(),
             "session-1.jsonl".to_string(),
+            vec!["model".to_string(), "other".to_string()],
         )
+    }
+
+    #[test]
+    fn model_switch_is_sent_to_the_agent_task() {
+        let mut app = app();
+        let (tx, mut rx) = mpsc::channel(8);
+        for ch in "/model other".chars() {
+            app.input.insert_char(ch);
+        }
+        app.submit(&tx);
+        match rx.try_recv() {
+            Ok(UiCommand::SwitchModel(model)) => assert_eq!(model, "other"),
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn new_session_command_is_sent() {
+        let mut app = app();
+        let (tx, mut rx) = mpsc::channel(8);
+        for ch in "/new".chars() {
+            app.input.insert_char(ch);
+        }
+        app.submit(&tx);
+        assert!(matches!(rx.try_recv(), Ok(UiCommand::NewSession)));
     }
 
     #[test]

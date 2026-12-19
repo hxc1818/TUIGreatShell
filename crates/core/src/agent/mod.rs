@@ -184,6 +184,31 @@ impl Agent {
         self.session = Some(session);
     }
 
+    /// Switch the model used for subsequent requests.
+    pub fn set_model(&mut self, model: impl Into<String>) {
+        self.options.model = model.into();
+    }
+
+    /// The model currently in use.
+    pub fn model(&self) -> &str {
+        &self.options.model
+    }
+
+    /// Replace the conversation with `history`, keeping the system prompt.
+    pub fn replace_history(&mut self, history: Vec<Message>) {
+        self.messages.truncate(1);
+        self.messages.extend(history);
+        self.context = context::ContextManager::new();
+    }
+
+    /// Start a fresh conversation, optionally with a new session log.
+    pub fn reset(&mut self, session: Option<SessionLog>) {
+        self.messages.truncate(1);
+        self.context = context::ContextManager::new();
+        self.todos = TodoList::default();
+        self.session = session;
+    }
+
     /// Run one user turn until `call_finish` or a hard stop.
     pub async fn run_turn<F>(&mut self, input: &str, mut on_event: F) -> Result<TurnOutcome>
     where
