@@ -1,0 +1,12 @@
+Diff in /home/runner/work/TUIGreatShell/TUIGreatShell/crates/core/src/agent/mod.rs:803:
+         let instruction = prompts::COMPACTION
+             .replace("{{TARGET_TOKENS}}", &(target / 4).to_string())
+             .replace("{{CURRENT_TOKENS}}", &(before / 4).to_string())
+-            .replace("{{MIN_REDUCTION}}", &(before.saturating_sub(target) / 4).to_string())
++            .replace(
++                "{{MIN_REDUCTION}}",
++                &(before.saturating_sub(target) / 4).to_string(),
++            )
+             .replace("{{BREAKDOWN}}", &breakdown);
+ 
+         let mut request_messages = self.messages.clone();
