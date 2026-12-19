@@ -1,0 +1,128 @@
+Diff in /home/runner/work/TUIGreatShell/TUIGreatShell/crates/cli/src/main.rs:115:
+         max_steps: DEFAULT_MAX_STEPS,
+         approver,
+     };
+-    let tool_context = ToolContext::new(
+-        std::env::current_dir().context("getting the current directory")?,
+-    );
++    let tool_context =
++        ToolContext::new(std::env::current_dir().context("getting the current directory")?);
+     let mut agent = Agent::new(client, options, tool_context, session, history);
+ 
+     let outcome = agent
+Diff in /home/runner/work/TUIGreatShell/TUIGreatShell/crates/core/src/agent/mod.rs:26:
+ pub enum AgentEvent {
+     TextDelta(String),
+     ReasoningDelta(String),
+-    ToolCall { name: String, arguments: Value },
+-    ToolResult { name: String, output: ToolOutput },
++    ToolCall {
++        name: String,
++        arguments: Value,
++    },
++    ToolResult {
++        name: String,
++        output: ToolOutput,
++    },
+     Nudge,
+-    Finished { status: FinishStatus, summary: String },
+-    Aborted { reason: String },
++    Finished {
++        status: FinishStatus,
++        summary: String,
++    },
++    Aborted {
++        reason: String,
++    },
+ }
+ 
+ /// How a turn ended.
+Diff in /home/runner/work/TUIGreatShell/TUIGreatShell/crates/core/src/agent/mod.rs:183:
+                         Some("failed") => FinishStatus::Failed,
+                         _ => FinishStatus::Done,
+                     };
+-                    let summary = parsed.summary.unwrap_or_else(|| "task finished".to_string());
++                    let summary = parsed
++                        .summary
++                        .unwrap_or_else(|| "task finished".to_string());
+                     results.push(ContentPart::ToolResult {
+                         call_id: call.id.clone(),
+                         content: summary.clone(),
+Diff in /home/runner/work/TUIGreatShell/TUIGreatShell/crates/core/src/tools/edit.rs:11:
+ pub fn spec() -> ToolSpec {
+     ToolSpec {
+         name: NAME.into(),
+-        description: include_str!("../../prompts/tools/edit.md").trim().to_string(),
++        description: include_str!("../../prompts/tools/edit.md")
++            .trim()
++            .to_string(),
+         parameters: json!({
+             "type": "object",
+             "properties": {
+Diff in /home/runner/work/TUIGreatShell/TUIGreatShell/crates/core/src/tools/read.rs:11:
+ pub fn spec() -> ToolSpec {
+     ToolSpec {
+         name: NAME.into(),
+-        description: include_str!("../../prompts/tools/read.md").trim().to_string(),
++        description: include_str!("../../prompts/tools/read.md")
++            .trim()
++            .to_string(),
+         parameters: json!({
+             "type": "object",
+             "properties": {
+Diff in /home/runner/work/TUIGreatShell/TUIGreatShell/crates/core/src/tools/shell.rs:17:
+ pub fn spec() -> ToolSpec {
+     ToolSpec {
+         name: NAME.into(),
+-        description: include_str!("../../prompts/tools/shell.md").trim().to_string(),
++        description: include_str!("../../prompts/tools/shell.md")
++            .trim()
++            .to_string(),
+         parameters: json!({
+             "type": "object",
+             "properties": {
+Diff in /home/runner/work/TUIGreatShell/TUIGreatShell/crates/core/src/tools/shell.rs:71:
+     };
+     process.current_dir(&cwd).kill_on_drop(true);
+ 
+-    let output = match tokio::time::timeout(Duration::from_secs(timeout_secs), process.output())
+-        .await
+-    {
+-        Err(_) => return Ok(format!("command timed out after {timeout_secs}s and was killed")),
+-        Ok(result) => result.with_context(|| format!("running shell in {}", cwd.display()))?,
+-    };
++    let output =
++        match tokio::time::timeout(Duration::from_secs(timeout_secs), process.output()).await {
++            Err(_) => {
++                return Ok(format!(
++                    "command timed out after {timeout_secs}s and was killed"
++                ))
++            }
++            Ok(result) => result.with_context(|| format!("running shell in {}", cwd.display()))?,
++        };
+ 
+     let code = output.status.code().unwrap_or(-1);
+     let stdout = truncate_middle(&String::from_utf8_lossy(&output.stdout), MAX_OUTPUT_CHARS);
+Diff in /home/runner/work/TUIGreatShell/TUIGreatShell/crates/core/src/tools/write.rs:11:
+ pub fn spec() -> ToolSpec {
+     ToolSpec {
+         name: NAME.into(),
+-        description: include_str!("../../prompts/tools/write.md").trim().to_string(),
++        description: include_str!("../../prompts/tools/write.md")
++            .trim()
++            .to_string(),
+         parameters: json!({
+             "type": "object",
+             "properties": {
+Diff in /home/runner/work/TUIGreatShell/TUIGreatShell/crates/core/src/tools/write.rs:44:
+             .with_context(|| format!("creating {}", parent.display()))?;
+     }
+     std::fs::write(&path, content).with_context(|| format!("writing {}", path.display()))?;
+-    Ok(format!("wrote {} bytes to {}", content.len(), path.display()))
++    Ok(format!(
++        "wrote {} bytes to {}",
++        content.len(),
++        path.display()
++    ))
+ }
+ 
