@@ -1,0 +1,22 @@
+[1m[92m    Updating[0m crates.io index
+[1m[92m   Compiling[0m great-protocol v0.1.0 (/home/runner/work/TUIGreatShell/TUIGreatShell/crates/protocol)
+[1m[92m   Compiling[0m great-core v0.1.0 (/home/runner/work/TUIGreatShell/TUIGreatShell/crates/core)
+[1m[92m   Compiling[0m great-tui v0.1.0 (/home/runner/work/TUIGreatShell/TUIGreatShell/crates/tui)
+[1m[91merror[E0308][0m[1m: mismatched types[0m
+   [1m[94m--> [0mcrates/tui/src/app.rs:642:16
+    [1m[94m|[0m
+[1m[94m642[0m [1m[94m|[0m         if let Some(reply) = pending.reply {
+    [1m[94m|[0m                [1m[91m^^^^^^^^^^^[0m   [1m[94m-------------[0m [1m[94mthis expression has type `tokio::sync::oneshot::Sender<Option<std::string::String>>`[0m
+    [1m[94m|[0m                [1m[91m|[0m
+    [1m[94m|[0m                [1m[91mexpected `Sender<Option<String>>`, found `Option<_>`[0m
+    [1m[94m|[0m
+    [1m[94m= [0m[1mnote[0m: expected struct `[1m[35mtokio::sync::oneshot::Sender[0m[1m[35m<[0mOption<[1m[35mstd::string::String[0m>[1m[35m>[0m`
+                 found enum `Option<[1m[35m_[0m>`
+[1m[96mhelp[0m: you might have meant to use field `inner` whose type is `Option<Arc<tokio::sync::oneshot::Inner<Option<std::string::String>>>>`
+    [1m[94m|[0m
+[1m[94m642[0m [1m[94m| [0m        if let Some(reply) = pending.reply[92m.inner[0m {
+    [1m[94m|[0m                                           [92m++++++[0m
+
+[1mFor more information about this error, try `rustc --explain E0308`.[0m
+[1m[91merror[0m: could not compile `great-tui` (lib) due to 1 previous error
+[1m[33mwarning[0m: build failed, waiting for other jobs to finish...
