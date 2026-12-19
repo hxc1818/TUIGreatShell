@@ -110,11 +110,17 @@ async fn run_once(config_path: Option<&Path>, args: RunArgs) -> Result<()> {
         Arc::new(StdinApprover)
     };
 
+    let context_tokens = provider_config
+        .models
+        .as_ref()
+        .and_then(|models| models.iter().find(|model| model.id == model_id))
+        .and_then(|model| model.context);
     let client = OpenAiCompatClient::new(provider_config)?;
     let options = AgentOptions {
         model: model_id,
         max_steps: DEFAULT_MAX_STEPS,
         approver,
+        context_tokens,
     };
     let tool_context =
         ToolContext::new(std::env::current_dir().context("getting the current directory")?);
@@ -143,6 +149,10 @@ async fn run_once(config_path: Option<&Path>, args: RunArgs) -> Result<()> {
             AgentEvent::Nudge => {
                 eprintln!("[nudge] no call_finish; asking the model to continue or finish")
             }
+            AgentEvent::Compaction {
+                before_chars,
+                after_chars,
+            } => eprintln!("[compaction] {before_chars} -> {after_chars} chars"),
             AgentEvent::Finished { status, summary } => {
                 eprintln!("[finished: {status:?}] {summary}")
             }

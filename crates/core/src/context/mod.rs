@@ -3,13 +3,28 @@
 use std::collections::{HashMap, HashSet};
 
 use anyhow::{bail, Result};
-use great_protocol::{ContentPart, Message};
+use great_protocol::{ContentPart, Message, Role};
 
 /// Prune once the conversation exceeds this many characters (~50k tokens).
 pub const DEFAULT_PRUNE_AFTER_CHARS: usize = 200_000;
 
 /// Tool results kept intact at the end of the conversation.
 pub const DEFAULT_KEEP_RECENT_TOOL_RESULTS: usize = 8;
+
+/// Fallback context limit when the model window is unknown (~100k tokens).
+pub const DEFAULT_CONTEXT_CHARS: usize = 400_000;
+
+/// Start self-compaction after this many characters.
+pub const DEFAULT_COMPACT_AFTER_CHARS: usize = 266_000;
+
+/// Target size after a compaction.
+pub const DEFAULT_COMPACT_TARGET_CHARS: usize = 133_000;
+
+/// Recent messages kept verbatim across a compaction.
+pub const DEFAULT_COMPACT_KEEP_MESSAGES: usize = 10;
+
+/// Tool results kept during the post-compaction pruning pass.
+pub const DEFAULT_COMPACT_KEEP_TOOL_RESULTS: usize = 4;
 
 /// Tool results smaller than this are not worth pruning.
 const MIN_PRUNE_CHARS: usize = 500;
@@ -155,6 +170,39 @@ pub fn messages_chars(messages: &[Message]) -> usize {
                 .sum::<usize>()
         })
         .sum()
+}
+
+/// Character breakdown per category, used by the compaction prompt.
+pub fn messages_breakdown(messages: &[Message]) -> String {
+    let mut system = 0usize;
+    let mut user = 0usize;
+    let mut assistant = 0usize;
+    let mut tool_calls = 0usize;
+    let mut tool_results = 0usize;
+    for message in messages {
+        for part in &message.parts {
+            let size = match part {
+                ContentPart::Text { text } | ContentPart::Reasoning { text } => text.len(),
+                ContentPart::ToolCall {
+                    name, arguments, ..
+                } => name.len() + arguments.to_string().len(),
+                ContentPart::ToolResult { content, .. } => content.len(),
+            };
+            match part {
+                ContentPart::ToolResult { .. } => tool_results += size,
+                ContentPart::ToolCall { .. } => tool_calls += size,
+                _ => match message.role {
+                    Role::System => system += size,
+                    Role::User => user += size,
+                    Role::Assistant => assistant += size,
+                    Role::Tool => tool_results += size,
+                },
+            }
+        }
+    }
+    format!(
+        "- system: {system} chars\n- user: {user} chars\n- assistant text: {assistant} chars\n- tool calls: {tool_calls} chars\n- tool results: {tool_results} chars"
+    )
 }
 
 #[cfg(test)]

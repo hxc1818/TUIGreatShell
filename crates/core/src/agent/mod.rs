@@ -44,6 +44,10 @@ pub enum AgentEvent {
         output: ToolOutput,
     },
     Nudge,
+    Compaction {
+        before_chars: usize,
+        after_chars: usize,
+    },
     Finished {
         status: FinishStatus,
         summary: String,
@@ -73,6 +77,8 @@ pub struct AgentOptions {
     pub model: String,
     pub max_steps: usize,
     pub approver: Arc<dyn Approver>,
+    /// Model context window in tokens, when known.
+    pub context_tokens: Option<u64>,
 }
 
 /// Who an agent is inside a swarm.
@@ -198,6 +204,7 @@ impl Agent {
                     context::DEFAULT_KEEP_RECENT_TOOL_RESULTS,
                 );
             }
+            self.compact(&mut on_event).await?;
             let tool_specs: Vec<ToolSpec> = match &self.identity {
                 Some(identity) => self
                     .tool_specs
@@ -603,6 +610,7 @@ impl Agent {
                         model,
                         max_steps: self.options.max_steps,
                         approver: self.options.approver.clone(),
+                        context_tokens: self.options.context_tokens,
                     },
                     self.tool_context.clone(),
                     None,
@@ -778,6 +786,92 @@ impl Agent {
         let dir = path.parent()?.to_path_buf();
         let stem = path.file_stem()?.to_str()?;
         SessionLog::create(&dir, &format!("{stem}-sub-{}", child.0)).ok()
+    }
+
+    /// Budgeted self-compaction: the model rewrites the older conversation as a handoff note.
+    async fn compact<F>(&mut self, on_event: &mut F) -> Result<()>
+    where
+        F: FnMut(&AgentEvent),
+    {
+        let before = context::messages_chars(&self.messages);
+        let (limit, trigger, target) = self.context_budget();
+        if before < trigger {
+            return Ok(());
+        }
+
+        let breakdown = context::messages_breakdown(&self.messages);
+        let instruction = prompts::COMPACTION
+            .replace("{{TARGET_TOKENS}}", &(target / 4).to_string())
+            .replace("{{CURRENT_TOKENS}}", &(before / 4).to_string())
+            .replace("{{MIN_REDUCTION}}", &(before.saturating_sub(target) / 4).to_string())
+            .replace("{{BREAKDOWN}}", &breakdown);
+
+        let mut request_messages = self.messages.clone();
+        request_messages.push(Message::user(instruction));
+        let request = ChatRequest {
+            model: self.options.model.clone(),
+            messages: request_messages,
+            tools: Vec::new(),
+            temperature: None,
+            max_tokens: None,
+        };
+        let turn = self.client.stream_chat(request, |_| {}).await?;
+        let checkpoint = turn.text.trim().to_string();
+        if checkpoint.is_empty() {
+            return Ok(());
+        }
+
+        let keep = context::DEFAULT_COMPACT_KEEP_MESSAGES;
+        let start = self.messages.len().saturating_sub(keep);
+        let mut recent: Vec<Message> = self.messages[start..].to_vec();
+        while recent
+            .first()
+            .is_some_and(|message| message.role == Role::Tool)
+        {
+            recent.remove(0);
+        }
+
+        let mut rebuilt = Vec::with_capacity(recent.len() + 2);
+        rebuilt.push(Message::system(prompts::SYSTEM));
+        rebuilt.push(Message::user(format!(
+            "<context_checkpoint>\n{checkpoint}\n</context_checkpoint>\nThe older conversation was compacted. Verify files on disk before editing; re-read exact regions when unsure."
+        )));
+        rebuilt.extend(recent);
+        self.messages = rebuilt;
+
+        if context::messages_chars(&self.messages) > target {
+            self.context.prune(
+                &mut self.messages,
+                context::DEFAULT_COMPACT_KEEP_TOOL_RESULTS,
+            );
+        }
+
+        let after = context::messages_chars(&self.messages);
+        if let Some(session) = &mut self.session {
+            let _ = session.append(&SessionEvent::Note {
+                text: format!("context compacted from {before} to {after} chars (limit {limit})"),
+            });
+        }
+        on_event(&AgentEvent::Compaction {
+            before_chars: before,
+            after_chars: after,
+        });
+        Ok(())
+    }
+
+    /// (context limit, compaction trigger, target) in characters.
+    fn context_budget(&self) -> (usize, usize, usize) {
+        match self.options.context_tokens {
+            Some(tokens) if tokens > 0 => {
+                let limit = (tokens as usize).saturating_mul(2);
+                (limit, limit / 2, limit / 4)
+            }
+            _ => (
+                context::DEFAULT_CONTEXT_CHARS,
+                context::DEFAULT_COMPACT_AFTER_CHARS,
+                context::DEFAULT_COMPACT_TARGET_CHARS,
+            ),
+        }
     }
 
     async fn handle_task_tool(&mut self, args: &Value) -> ToolOutput {
