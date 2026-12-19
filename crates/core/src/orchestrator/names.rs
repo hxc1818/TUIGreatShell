@@ -52,7 +52,7 @@ impl NameAllocator {
         loop {
             let adjective = Self::pick(ADJECTIVES, self.next_random());
             let noun = Self::pick(NOUNS, self.next_random());
-            let name = if self.next_random() % 2 == 0 {
+            let name = if self.next_random().is_multiple_of(2) {
                 format!("{adjective}-{noun}")
             } else {
                 let second = Self::pick(NOUNS, self.next_random());
