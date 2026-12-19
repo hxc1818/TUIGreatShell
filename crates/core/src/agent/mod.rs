@@ -12,7 +12,7 @@ use crate::{
     context, prompts,
     provider::{openai::OpenAiCompatClient, ChatRequest, StreamEvent},
     session::{SessionEvent, SessionLog},
-    tools::{self, ToolContext, ToolOutput},
+    tools::{self, todolist::TodoList, ToolContext, ToolOutput},
 };
 
 /// Maximum number of consecutive nudges before a turn is abandoned.
@@ -75,6 +75,7 @@ pub struct Agent {
     session: Option<SessionLog>,
     messages: Vec<Message>,
     context: context::ContextManager,
+    todos: TodoList,
     always_allowed: HashSet<String>,
 }
 
@@ -97,6 +98,7 @@ impl Agent {
             session,
             messages,
             context: context::ContextManager::new(),
+            todos: TodoList::default(),
             always_allowed: HashSet::new(),
         }
     }
@@ -233,6 +235,25 @@ impl Agent {
                         Err(error) => ToolOutput::error(format!("{error:#}")),
                     };
                     self.context.protect_result(&call.id);
+                    results.push(ContentPart::ToolResult {
+                        call_id: call.id.clone(),
+                        content: output.content.clone(),
+                        is_error: output.is_error,
+                    });
+                    on_event(&AgentEvent::ToolResult {
+                        name: call.name.clone(),
+                        output,
+                    });
+                    continue;
+                }
+
+                if call.name == "todolist" {
+                    let arguments: Value =
+                        serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
+                    let output = match self.todos.apply(&arguments) {
+                        Ok(rendered) => ToolOutput::ok(rendered),
+                        Err(error) => ToolOutput::error(format!("{error:#}")),
+                    };
                     results.push(ContentPart::ToolResult {
                         call_id: call.id.clone(),
                         content: output.content.clone(),

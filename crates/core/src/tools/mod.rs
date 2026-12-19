@@ -5,6 +5,7 @@ pub mod finish;
 pub mod read;
 pub mod reread;
 pub mod shell;
+pub mod todolist;
 pub mod write;
 
 use std::path::{Path, PathBuf};
@@ -66,6 +67,7 @@ pub fn specs() -> Vec<ToolSpec> {
         edit::spec(),
         shell::spec(),
         reread::spec(),
+        todolist::spec(),
         finish::spec(),
     ]
 }
@@ -78,6 +80,7 @@ pub async fn execute(name: &str, args: Value, ctx: &ToolContext) -> ToolOutput {
         "edit" => edit::run(args, ctx).await,
         "shell" => shell::run(args, ctx).await,
         "reread" => ToolOutput::error("reread is handled by the agent loop"),
+        "todolist" => ToolOutput::error("todolist is handled by the agent loop"),
         "call_finish" => ToolOutput::ok("turn finished"),
         other => ToolOutput::error(format!("unknown tool `{other}`")),
     }
