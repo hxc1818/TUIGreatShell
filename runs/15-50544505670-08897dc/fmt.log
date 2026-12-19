@@ -1,0 +1,56 @@
+Diff in /home/runner/work/TUIGreatShell/TUIGreatShell/crates/core/src/agent/mod.rs:503:
+                     return ToolOutput::error("board create requires `board`");
+                 };
+                 match identity.swarm.create_board(board, identity.id) {
+-                    Ok(()) => ToolOutput::ok(format!("board `{board}` created; you have rw access")),
++                    Ok(()) => {
++                        ToolOutput::ok(format!("board `{board}` created; you have rw access"))
++                    }
+                     Err(error) => ToolOutput::error(format!("{error:#}")),
+                 }
+             }
+Diff in /home/runner/work/TUIGreatShell/TUIGreatShell/crates/core/src/agent/mod.rs:687:
+                     .and_then(Value::as_str)
+                     .and_then(AgentId::parse)
+                 else {
+-                    return ToolOutput::error("subagent status requires `id` (for example agent:3)");
++                    return ToolOutput::error(
++                        "subagent status requires `id` (for example agent:3)",
++                    );
+                 };
+                 match identity.swarm.describe(id) {
+                     Some(text) => ToolOutput::ok(text),
+Diff in /home/runner/work/TUIGreatShell/TUIGreatShell/crates/core/src/agent/mod.rs:740:
+                         .get("label")
+                         .and_then(Value::as_str)
+                         .unwrap_or("snippet");
+-                    let text = snippet.get("text").and_then(Value::as_str).unwrap_or_default();
++                    let text = snippet
++                        .get("text")
++                        .and_then(Value::as_str)
++                        .unwrap_or_default();
+                     injected.push_str(&format!("\n### {label}\n```\n{text}\n```\n"));
+                 }
+             }
+Diff in /home/runner/work/TUIGreatShell/TUIGreatShell/crates/core/src/orchestrator/swarm.rs:1:
+ //! Shared multi-agent state: registry, names and boards.
+ 
+-use std::{
+-    collections::HashMap,
+-    sync::Mutex,
+-};
++use std::{collections::HashMap, sync::Mutex};
+ 
+ use tokio::sync::mpsc;
+ 
+Diff in /home/runner/work/TUIGreatShell/TUIGreatShell/crates/core/src/orchestrator/swarm.rs:292:
+         self.boards
+             .lock()
+             .expect("boards")
+-            .post(board, from, from_name, text, |name| names.get(name).copied())
++            .post(board, from, from_name, text, |name| {
++                names.get(name).copied()
++            })
+     }
+ 
+     /// Read board messages after a cursor.
