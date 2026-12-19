@@ -1,0 +1,290 @@
+//! The agent loop: model calls, tool execution and the call_finish protocol.
+
+use std::{collections::HashSet, sync::Arc};
+
+use anyhow::Result;
+use great_protocol::{ContentPart, Message, Role, ToolSpec};
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::{
+    approval::{ApprovalDecision, ApprovalRequest, Approver},
+    prompts,
+    provider::{openai::OpenAiCompatClient, ChatRequest, StreamEvent},
+    session::{SessionEvent, SessionLog},
+    tools::{self, ToolContext, ToolOutput},
+};
+
+/// Maximum number of consecutive nudges before a turn is abandoned.
+pub const MAX_NUDGES: usize = 3;
+
+/// Default cap on model calls per turn.
+pub const DEFAULT_MAX_STEPS: usize = 64;
+
+/// Observable events emitted by the agent loop.
+#[derive(Debug, Clone)]
+pub enum AgentEvent {
+    TextDelta(String),
+    ReasoningDelta(String),
+    ToolCall { name: String, arguments: Value },
+    ToolResult { name: String, output: ToolOutput },
+    Nudge,
+    Finished { status: FinishStatus, summary: String },
+    Aborted { reason: String },
+}
+
+/// How a turn ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FinishStatus {
+    Done,
+    Blocked,
+    Failed,
+}
+
+/// Outcome of one turn.
+#[derive(Debug, Clone)]
+pub struct TurnOutcome {
+    pub status: FinishStatus,
+    pub summary: String,
+}
+
+/// Runtime options for an agent.
+pub struct AgentOptions {
+    pub model: String,
+    pub max_steps: usize,
+    pub approver: Arc<dyn Approver>,
+}
+
+/// A single agent instance with its own conversation.
+pub struct Agent {
+    client: OpenAiCompatClient,
+    options: AgentOptions,
+    tool_specs: Vec<ToolSpec>,
+    tool_context: ToolContext,
+    session: Option<SessionLog>,
+    messages: Vec<Message>,
+    always_allowed: HashSet<String>,
+}
+
+impl Agent {
+    pub fn new(
+        client: OpenAiCompatClient,
+        options: AgentOptions,
+        tool_context: ToolContext,
+        session: Option<SessionLog>,
+        history: Vec<Message>,
+    ) -> Self {
+        let mut messages = Vec::with_capacity(history.len() + 1);
+        messages.push(Message::system(prompts::SYSTEM));
+        messages.extend(history);
+        Self {
+            client,
+            options,
+            tool_specs: tools::specs(),
+            tool_context,
+            session,
+            messages,
+            always_allowed: HashSet::new(),
+        }
+    }
+
+    /// The conversation so far.
+    pub fn messages(&self) -> &[Message] {
+        &self.messages
+    }
+
+    /// Run one user turn until `call_finish` or a hard stop.
+    pub async fn run_turn<F>(&mut self, input: &str, mut on_event: F) -> Result<TurnOutcome>
+    where
+        F: FnMut(&AgentEvent),
+    {
+        self.push(Message::user(input));
+        let mut nudges = 0usize;
+
+        for _step in 0..self.options.max_steps {
+            let request = ChatRequest {
+                model: self.options.model.clone(),
+                messages: self.messages.clone(),
+                tools: self.tool_specs.clone(),
+                temperature: None,
+                max_tokens: None,
+            };
+            let turn = self
+                .client
+                .stream_chat(request, |event| match event {
+                    StreamEvent::TextDelta(text) => on_event(&AgentEvent::TextDelta(text)),
+                    StreamEvent::ReasoningDelta(text) => {
+                        on_event(&AgentEvent::ReasoningDelta(text))
+                    }
+                    StreamEvent::ToolCallDelta { .. } | StreamEvent::Finished { .. } => {}
+                })
+                .await?;
+
+            let mut parts = Vec::new();
+            if !turn.text.is_empty() {
+                parts.push(ContentPart::Text {
+                    text: turn.text.clone(),
+                });
+            }
+            for call in &turn.tool_calls {
+                let arguments = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
+                parts.push(ContentPart::ToolCall {
+                    id: call.id.clone(),
+                    name: call.name.clone(),
+                    arguments,
+                });
+            }
+            if !parts.is_empty() {
+                self.push(Message::new(Role::Assistant, parts));
+            }
+
+            if turn.tool_calls.is_empty() {
+                nudges += 1;
+                if nudges > MAX_NUDGES {
+                    let reason =
+                        format!("model ended {MAX_NUDGES} times in a row without call_finish");
+                    on_event(&AgentEvent::Aborted {
+                        reason: reason.clone(),
+                    });
+                    return Ok(TurnOutcome {
+                        status: FinishStatus::Failed,
+                        summary: reason,
+                    });
+                }
+                on_event(&AgentEvent::Nudge);
+                self.push(Message::user(prompts::NUDGE_CALL_FINISH));
+                continue;
+            }
+
+            nudges = 0;
+            let mut results: Vec<ContentPart> = Vec::new();
+            let mut outcome: Option<TurnOutcome> = None;
+
+            for call in &turn.tool_calls {
+                if let Some(outcome) = &outcome {
+                    results.push(ContentPart::ToolResult {
+                        call_id: call.id.clone(),
+                        content: format!(
+                            "skipped: the turn already ended with `{}`",
+                            outcome.summary
+                        ),
+                        is_error: true,
+                    });
+                    continue;
+                }
+
+                if call.name == "call_finish" {
+                    let arguments: Value =
+                        serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
+                    let parsed: CallFinishArgs =
+                        serde_json::from_value(arguments).unwrap_or_default();
+                    let status = match parsed.status.as_deref() {
+                        Some("blocked") => FinishStatus::Blocked,
+                        Some("failed") => FinishStatus::Failed,
+                        _ => FinishStatus::Done,
+                    };
+                    let summary = parsed.summary.unwrap_or_else(|| "task finished".to_string());
+                    results.push(ContentPart::ToolResult {
+                        call_id: call.id.clone(),
+                        content: summary.clone(),
+                        is_error: false,
+                    });
+                    on_event(&AgentEvent::Finished {
+                        status,
+                        summary: summary.clone(),
+                    });
+                    outcome = Some(TurnOutcome { status, summary });
+                    continue;
+                }
+
+                let arguments: Value = match serde_json::from_str(&call.arguments) {
+                    Ok(arguments) => arguments,
+                    Err(error) => {
+                        let output = ToolOutput::error(format!("invalid JSON arguments: {error}"));
+                        results.push(ContentPart::ToolResult {
+                            call_id: call.id.clone(),
+                            content: output.content.clone(),
+                            is_error: true,
+                        });
+                        on_event(&AgentEvent::ToolResult {
+                            name: call.name.clone(),
+                            output,
+                        });
+                        continue;
+                    }
+                };
+
+                on_event(&AgentEvent::ToolCall {
+                    name: call.name.clone(),
+                    arguments: arguments.clone(),
+                });
+                let output = self.run_tool(&call.name, arguments).await;
+                results.push(ContentPart::ToolResult {
+                    call_id: call.id.clone(),
+                    content: output.content.clone(),
+                    is_error: output.is_error,
+                });
+                on_event(&AgentEvent::ToolResult {
+                    name: call.name.clone(),
+                    output,
+                });
+            }
+
+            if !results.is_empty() {
+                self.push(Message::new(Role::Tool, results));
+            }
+            if let Some(outcome) = outcome {
+                return Ok(outcome);
+            }
+        }
+
+        let reason = format!(
+            "reached the {}-step limit without call_finish",
+            self.options.max_steps
+        );
+        on_event(&AgentEvent::Aborted {
+            reason: reason.clone(),
+        });
+        Ok(TurnOutcome {
+            status: FinishStatus::Failed,
+            summary: reason,
+        })
+    }
+
+    async fn run_tool(&mut self, name: &str, arguments: Value) -> ToolOutput {
+        if tools::needs_approval(name) && !self.always_allowed.contains(name) {
+            let request = ApprovalRequest {
+                tool: name.to_string(),
+                arguments: arguments.clone(),
+            };
+            let decision = self.options.approver.decide(&request).await;
+            match decision {
+                ApprovalDecision::AllowOnce => {}
+                ApprovalDecision::AllowAlways => {
+                    self.always_allowed.insert(name.to_string());
+                }
+                ApprovalDecision::Deny => return ToolOutput::error("tool call denied by the user"),
+            }
+        }
+        tools::execute(name, arguments, &self.tool_context).await
+    }
+
+    fn push(&mut self, message: Message) {
+        if let Some(session) = &mut self.session {
+            if let Err(error) = session.append(&SessionEvent::Message {
+                message: message.clone(),
+            }) {
+                eprintln!("session log error: {error:#}");
+            }
+        }
+        self.messages.push(message);
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct CallFinishArgs {
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    summary: Option<String>,
+}

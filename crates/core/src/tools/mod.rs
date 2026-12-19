@@ -1,0 +1,114 @@
+//! Built-in tools.
+
+pub mod edit;
+pub mod finish;
+pub mod read;
+pub mod shell;
+pub mod write;
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{anyhow, Result};
+use great_protocol::ToolSpec;
+use serde_json::Value;
+
+/// Execution context shared by all tools.
+#[derive(Debug, Clone)]
+pub struct ToolContext {
+    pub cwd: PathBuf,
+}
+
+impl ToolContext {
+    pub fn new(cwd: impl Into<PathBuf>) -> Self {
+        Self { cwd: cwd.into() }
+    }
+
+    /// Resolve a path relative to the working directory.
+    pub fn resolve(&self, path: &str) -> PathBuf {
+        let path = Path::new(path);
+        if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            self.cwd.join(path)
+        }
+    }
+}
+
+/// Result of running a tool.
+#[derive(Debug, Clone)]
+pub struct ToolOutput {
+    pub content: String,
+    pub is_error: bool,
+}
+
+impl ToolOutput {
+    pub fn ok(content: impl Into<String>) -> Self {
+        Self {
+            content: content.into(),
+            is_error: false,
+        }
+    }
+
+    pub fn error(content: impl Into<String>) -> Self {
+        Self {
+            content: content.into(),
+            is_error: true,
+        }
+    }
+}
+
+/// Every built-in tool spec.
+pub fn specs() -> Vec<ToolSpec> {
+    vec![
+        read::spec(),
+        write::spec(),
+        edit::spec(),
+        shell::spec(),
+        finish::spec(),
+    ]
+}
+
+/// Dispatch a tool call by name.
+pub async fn execute(name: &str, args: Value, ctx: &ToolContext) -> ToolOutput {
+    match name {
+        "read" => read::run(args, ctx).await,
+        "write" => write::run(args, ctx).await,
+        "edit" => edit::run(args, ctx).await,
+        "shell" => shell::run(args, ctx).await,
+        "call_finish" => ToolOutput::ok("turn finished"),
+        other => ToolOutput::error(format!("unknown tool `{other}`")),
+    }
+}
+
+/// Tools that require human approval before running.
+pub fn needs_approval(name: &str) -> bool {
+    matches!(name, "write" | "edit" | "shell")
+}
+
+/// Required string argument helper.
+pub(crate) fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("missing string argument `{key}`"))
+}
+
+/// Optional integer argument helper.
+pub(crate) fn usize_arg(args: &Value, key: &str) -> Option<usize> {
+    args.get(key)
+        .and_then(Value::as_u64)
+        .map(|value| value as usize)
+}
+
+/// Keep the head and tail of a long output.
+pub(crate) fn truncate_middle(text: &str, limit: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= limit {
+        return text.to_string();
+    }
+    let head: String = chars[..limit / 2].iter().collect();
+    let tail: String = chars[chars.len() - (limit - limit / 2)..].iter().collect();
+    format!(
+        "{head}\n... [{} chars truncated] ...\n{tail}",
+        chars.len() - limit
+    )
+}
