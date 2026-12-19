@@ -117,7 +117,9 @@ impl TaskManager {
             .stderr(Stdio::piped())
             .stdin(Stdio::null())
             .kill_on_drop(true);
-        let mut child = process.spawn().with_context(|| format!("spawning task {id}"))?;
+        let mut child = process
+            .spawn()
+            .with_context(|| format!("spawning task {id}"))?;
         let pid = child.id().context("task has no pid")?;
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
@@ -262,11 +264,7 @@ async fn monitor(
     let (code, killed) = {
         let mut log = log.lock().await;
         let killed = log.killed;
-        let status = if killed {
-            TaskStatus::Killed
-        } else {
-            status
-        };
+        let status = if killed { TaskStatus::Killed } else { status };
         log.status = status.clone();
         let code = match status {
             TaskStatus::Exited { code } => code,
@@ -345,7 +343,11 @@ mod tests {
             .start("echo hello-task", &cwd, Some(Duration::from_secs(30)), None)
             .expect("start");
         let snapshot = wait_until_done(&manager, &id).await;
-        assert!(snapshot.output.contains("hello-task"), "output: {}", snapshot.output);
+        assert!(
+            snapshot.output.contains("hello-task"),
+            "output: {}",
+            snapshot.output
+        );
         assert!(matches!(snapshot.status, TaskStatus::Exited { .. }));
     }
 
