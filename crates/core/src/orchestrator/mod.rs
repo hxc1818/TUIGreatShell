@@ -2,6 +2,8 @@
 
 pub mod board;
 pub mod names;
+pub mod task;
+pub mod wake;
 
 use std::fmt;
 
