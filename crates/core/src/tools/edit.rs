@@ -11,7 +11,9 @@ pub const NAME: &str = "edit";
 pub fn spec() -> ToolSpec {
     ToolSpec {
         name: NAME.into(),
-        description: include_str!("../../prompts/tools/edit.md").trim().to_string(),
+        description: include_str!("../../prompts/tools/edit.md")
+            .trim()
+            .to_string(),
         parameters: json!({
             "type": "object",
             "properties": {

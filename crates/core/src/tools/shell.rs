@@ -17,7 +17,9 @@ pub const NAME: &str = "shell";
 pub fn spec() -> ToolSpec {
     ToolSpec {
         name: NAME.into(),
-        description: include_str!("../../prompts/tools/shell.md").trim().to_string(),
+        description: include_str!("../../prompts/tools/shell.md")
+            .trim()
+            .to_string(),
         parameters: json!({
             "type": "object",
             "properties": {
@@ -71,12 +73,15 @@ async fn run_inner(args: &Value, ctx: &ToolContext) -> Result<String> {
     };
     process.current_dir(&cwd).kill_on_drop(true);
 
-    let output = match tokio::time::timeout(Duration::from_secs(timeout_secs), process.output())
-        .await
-    {
-        Err(_) => return Ok(format!("command timed out after {timeout_secs}s and was killed")),
-        Ok(result) => result.with_context(|| format!("running shell in {}", cwd.display()))?,
-    };
+    let output =
+        match tokio::time::timeout(Duration::from_secs(timeout_secs), process.output()).await {
+            Err(_) => {
+                return Ok(format!(
+                    "command timed out after {timeout_secs}s and was killed"
+                ))
+            }
+            Ok(result) => result.with_context(|| format!("running shell in {}", cwd.display()))?,
+        };
 
     let code = output.status.code().unwrap_or(-1);
     let stdout = truncate_middle(&String::from_utf8_lossy(&output.stdout), MAX_OUTPUT_CHARS);

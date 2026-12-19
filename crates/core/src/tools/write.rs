@@ -11,7 +11,9 @@ pub const NAME: &str = "write";
 pub fn spec() -> ToolSpec {
     ToolSpec {
         name: NAME.into(),
-        description: include_str!("../../prompts/tools/write.md").trim().to_string(),
+        description: include_str!("../../prompts/tools/write.md")
+            .trim()
+            .to_string(),
         parameters: json!({
             "type": "object",
             "properties": {
@@ -44,5 +46,9 @@ fn run_inner(args: &Value, ctx: &ToolContext) -> Result<String> {
             .with_context(|| format!("creating {}", parent.display()))?;
     }
     std::fs::write(&path, content).with_context(|| format!("writing {}", path.display()))?;
-    Ok(format!("wrote {} bytes to {}", content.len(), path.display()))
+    Ok(format!(
+        "wrote {} bytes to {}",
+        content.len(),
+        path.display()
+    ))
 }

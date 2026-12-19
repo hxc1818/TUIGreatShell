@@ -115,9 +115,8 @@ async fn run_once(config_path: Option<&Path>, args: RunArgs) -> Result<()> {
         max_steps: DEFAULT_MAX_STEPS,
         approver,
     };
-    let tool_context = ToolContext::new(
-        std::env::current_dir().context("getting the current directory")?,
-    );
+    let tool_context =
+        ToolContext::new(std::env::current_dir().context("getting the current directory")?);
     let mut agent = Agent::new(client, options, tool_context, session, history);
 
     let outcome = agent

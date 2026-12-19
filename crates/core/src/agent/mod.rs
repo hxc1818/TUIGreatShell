@@ -26,11 +26,22 @@ pub const DEFAULT_MAX_STEPS: usize = 64;
 pub enum AgentEvent {
     TextDelta(String),
     ReasoningDelta(String),
-    ToolCall { name: String, arguments: Value },
-    ToolResult { name: String, output: ToolOutput },
+    ToolCall {
+        name: String,
+        arguments: Value,
+    },
+    ToolResult {
+        name: String,
+        output: ToolOutput,
+    },
     Nudge,
-    Finished { status: FinishStatus, summary: String },
-    Aborted { reason: String },
+    Finished {
+        status: FinishStatus,
+        summary: String,
+    },
+    Aborted {
+        reason: String,
+    },
 }
 
 /// How a turn ended.
@@ -183,7 +194,9 @@ impl Agent {
                         Some("failed") => FinishStatus::Failed,
                         _ => FinishStatus::Done,
                     };
-                    let summary = parsed.summary.unwrap_or_else(|| "task finished".to_string());
+                    let summary = parsed
+                        .summary
+                        .unwrap_or_else(|| "task finished".to_string());
                     results.push(ContentPart::ToolResult {
                         call_id: call.id.clone(),
                         content: summary.clone(),
