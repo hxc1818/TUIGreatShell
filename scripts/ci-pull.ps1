@@ -4,26 +4,6 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-function Test-IsWorktreeOfThisRepo {
-    param([string]$Path)
-
-    if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return $false }
-
-    $destFull = ((Resolve-Path -LiteralPath $Path).Path -replace "\\", "/").TrimEnd("/")
-    $wtLines = git worktree list --porcelain
-    if ($LASTEXITCODE -ne 0) { throw "git worktree list failed" }
-
-    foreach ($line in $wtLines) {
-        if ($line -match "^worktree\s+(.+)$") {
-            $wt = ($Matches[1].Trim() -replace "\\", "/").TrimEnd("/")
-            if ([string]::Equals($wt, $destFull, [System.StringComparison]::OrdinalIgnoreCase)) {
-                return $true
-            }
-        }
-    }
-    return $false
-}
-
 function Get-RunNumber {
     param([string]$Name)
 
@@ -40,7 +20,13 @@ if ($LASTEXITCODE -ne 0) {
     throw "git fetch origin ci failed - does the ci branch exist on origin yet?"
 }
 
-if (Test-IsWorktreeOfThisRepo -Path $Dest) {
+$isWorktree = $false
+if (Test-Path -LiteralPath $Dest -PathType Container) {
+    git -C $Dest rev-parse --is-inside-work-tree *> $null
+    $isWorktree = ($LASTEXITCODE -eq 0)
+}
+
+if ($isWorktree) {
     $branch = (git -C $Dest rev-parse --abbrev-ref HEAD).Trim()
     if ($branch -eq "HEAD") {
         # Detached worktree (created by the --detach fallback): move it to origin/ci.

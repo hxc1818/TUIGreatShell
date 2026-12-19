@@ -11,7 +11,6 @@ repository = "https://github.com/hxc1818/TUIGreatShell"
 [workspace.dependencies]
 great-protocol = { path = "crates/protocol" }
 great-core = { path = "crates/core" }
-great-tui = { path = "crates/tui" }
 
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }

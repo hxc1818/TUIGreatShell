@@ -91,7 +91,7 @@ impl OpenAiCompatClient {
             buffer.push_str(&String::from_utf8_lossy(&chunk));
             while let Some(newline) = buffer.find('\n') {
                 let line: String = buffer.drain(..=newline).collect();
-                let line = line.trim_end_matches(|c| c == '\r' || c == '\n');
+                let line = line.trim_end_matches(['\r', '\n']);
                 let Some(data) = line.strip_prefix("data:") else {
                     continue;
                 };
