@@ -1,11 +1,15 @@
 //! Built-in tools.
 
 pub mod edit;
+pub mod fetch;
 pub mod finish;
 pub mod read;
 pub mod reread;
 pub mod shell;
+pub mod task;
+pub mod timer;
 pub mod todolist;
+pub mod websearch;
 pub mod write;
 
 use std::path::{Path, PathBuf};
@@ -66,6 +70,10 @@ pub fn specs() -> Vec<ToolSpec> {
         write::spec(),
         edit::spec(),
         shell::spec(),
+        task::spec(),
+        timer::spec(),
+        fetch::spec(),
+        websearch::spec(),
         reread::spec(),
         todolist::spec(),
         finish::spec(),
@@ -79,6 +87,10 @@ pub async fn execute(name: &str, args: Value, ctx: &ToolContext) -> ToolOutput {
         "write" => write::run(args, ctx).await,
         "edit" => edit::run(args, ctx).await,
         "shell" => shell::run(args, ctx).await,
+        "fetch" => fetch::run(args, ctx).await,
+        "websearch" => websearch::run(args, ctx).await,
+        "task" => ToolOutput::error("task is handled by the agent loop"),
+        "timer" => ToolOutput::error("timer is handled by the agent loop"),
         "reread" => ToolOutput::error("reread is handled by the agent loop"),
         "todolist" => ToolOutput::error("todolist is handled by the agent loop"),
         "call_finish" => ToolOutput::ok("turn finished"),

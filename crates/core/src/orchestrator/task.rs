@@ -32,6 +32,18 @@ impl TaskStatus {
     }
 }
 
+impl std::fmt::Display for TaskStatus {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TaskStatus::Running => write!(formatter, "running"),
+            TaskStatus::Exited { code: Some(code) } => write!(formatter, "exited({code})"),
+            TaskStatus::Exited { code: None } => write!(formatter, "exited"),
+            TaskStatus::TimedOut => write!(formatter, "timed out"),
+            TaskStatus::Killed => write!(formatter, "killed"),
+        }
+    }
+}
+
 /// Shared log and status of one task.
 #[derive(Debug, Default)]
 struct TaskLog {

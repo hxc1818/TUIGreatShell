@@ -1,15 +1,18 @@
 //! The agent loop: model calls, tool execution and the call_finish protocol.
 
-use std::{collections::HashSet, sync::Arc};
+use std::{collections::HashSet, sync::Arc, time::Duration};
 
 use anyhow::Result;
 use great_protocol::{ContentPart, Message, Role, ToolSpec};
 use serde::Deserialize;
 use serde_json::Value;
+use tokio::sync::mpsc;
 
 use crate::{
     approval::{ApprovalDecision, ApprovalRequest, Approver},
-    context, prompts,
+    context,
+    orchestrator::{task::TaskManager, wake::WakeEvent},
+    prompts,
     provider::{openai::OpenAiCompatClient, ChatRequest, StreamEvent},
     session::{SessionEvent, SessionLog},
     tools::{self, todolist::TodoList, ToolContext, ToolOutput},
@@ -76,6 +79,10 @@ pub struct Agent {
     messages: Vec<Message>,
     context: context::ContextManager,
     todos: TodoList,
+    tasks: TaskManager,
+    wake_tx: mpsc::UnboundedSender<WakeEvent>,
+    wake_rx: mpsc::UnboundedReceiver<WakeEvent>,
+    pending_wakes: Vec<WakeEvent>,
     always_allowed: HashSet<String>,
 }
 
@@ -90,6 +97,7 @@ impl Agent {
         let mut messages = Vec::with_capacity(history.len() + 1);
         messages.push(Message::system(prompts::SYSTEM));
         messages.extend(history);
+        let (wake_tx, wake_rx) = mpsc::unbounded_channel();
         Self {
             client,
             options,
@@ -99,6 +107,10 @@ impl Agent {
             messages,
             context: context::ContextManager::new(),
             todos: TodoList::default(),
+            tasks: TaskManager::new(),
+            wake_tx,
+            wake_rx,
+            pending_wakes: Vec::new(),
             always_allowed: HashSet::new(),
         }
     }
@@ -117,6 +129,13 @@ impl Agent {
         let mut nudges = 0usize;
 
         for _step in 0..self.options.max_steps {
+            let pending = std::mem::take(&mut self.pending_wakes);
+            for event in pending {
+                self.push(Message::user(event.render()));
+            }
+            while let Ok(event) = self.wake_rx.try_recv() {
+                self.push(Message::user(event.render()));
+            }
             if context::messages_chars(&self.messages) > context::DEFAULT_PRUNE_AFTER_CHARS {
                 self.context.prune(
                     &mut self.messages,
@@ -160,6 +179,19 @@ impl Agent {
             }
 
             if turn.tool_calls.is_empty() {
+                if let Ok(event) = self.wake_rx.try_recv() {
+                    self.push(Message::user(event.render()));
+                    nudges = 0;
+                    continue;
+                }
+                if self.tasks.running_count().await > 0 {
+                    let event = self.wake_rx.recv().await;
+                    if let Some(event) = event {
+                        self.push(Message::user(event.render()));
+                        nudges = 0;
+                        continue;
+                    }
+                }
                 nudges += 1;
                 if nudges > MAX_NUDGES {
                     let reason =
@@ -266,6 +298,38 @@ impl Agent {
                     continue;
                 }
 
+                if call.name == "task" {
+                    let arguments: Value =
+                        serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
+                    let output = self.handle_task_tool(&arguments).await;
+                    results.push(ContentPart::ToolResult {
+                        call_id: call.id.clone(),
+                        content: output.content.clone(),
+                        is_error: output.is_error,
+                    });
+                    on_event(&AgentEvent::ToolResult {
+                        name: call.name.clone(),
+                        output,
+                    });
+                    continue;
+                }
+
+                if call.name == "timer" {
+                    let arguments: Value =
+                        serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
+                    let output = self.handle_timer_tool(&arguments).await;
+                    results.push(ContentPart::ToolResult {
+                        call_id: call.id.clone(),
+                        content: output.content.clone(),
+                        is_error: output.is_error,
+                    });
+                    on_event(&AgentEvent::ToolResult {
+                        name: call.name.clone(),
+                        output,
+                    });
+                    continue;
+                }
+
                 let arguments: Value = match serde_json::from_str(&call.arguments) {
                     Ok(arguments) => arguments,
                     Err(error) => {
@@ -318,6 +382,104 @@ impl Agent {
             status: FinishStatus::Failed,
             summary: reason,
         })
+    }
+
+    async fn handle_task_tool(&mut self, args: &Value) -> ToolOutput {
+        let op = args.get("op").and_then(Value::as_str).unwrap_or("list");
+        match op {
+            "start" => {
+                let Some(command) = args.get("command").and_then(Value::as_str) else {
+                    return ToolOutput::error("task start requires `command`");
+                };
+                let cwd = match args.get("cwd").and_then(Value::as_str) {
+                    Some(cwd) => self.tool_context.resolve(cwd),
+                    None => self.tool_context.cwd.clone(),
+                };
+                let timeout = args
+                    .get("timeout_secs")
+                    .and_then(Value::as_u64)
+                    .map(Duration::from_secs);
+                match self
+                    .tasks
+                    .start(command, &cwd, timeout, Some(self.wake_tx.clone()))
+                {
+                    Ok(id) => ToolOutput::ok(format!(
+                        "started task {id}; you will be woken when it exits. Read its output with task {{\"op\":\"log\",\"id\":\"{id}\"}}."
+                    )),
+                    Err(error) => ToolOutput::error(format!("{error:#}")),
+                }
+            }
+            "log" => {
+                let Some(id) = args.get("id").and_then(Value::as_str) else {
+                    return ToolOutput::error("task log requires `id`");
+                };
+                let lines = args
+                    .get("tail_lines")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(50) as usize;
+                match self.tasks.log(id, lines).await {
+                    Ok(snapshot) => ToolOutput::ok(format!(
+                        "task {} · {} · {}\n--- output (tail) ---\n{}",
+                        snapshot.id, snapshot.status, snapshot.command, snapshot.output
+                    )),
+                    Err(error) => ToolOutput::error(format!("{error:#}")),
+                }
+            }
+            "kill" => {
+                let Some(id) = args.get("id").and_then(Value::as_str) else {
+                    return ToolOutput::error("task kill requires `id`");
+                };
+                match self.tasks.kill(id).await {
+                    Ok(()) => ToolOutput::ok(format!("killed task {id}")),
+                    Err(error) => ToolOutput::error(format!("{error:#}")),
+                }
+            }
+            "list" => {
+                let tasks = self.tasks.list().await;
+                if tasks.is_empty() {
+                    return ToolOutput::ok("no tasks");
+                }
+                let mut out = String::new();
+                for task in tasks {
+                    out.push_str(&format!("{} · {} · {}\n", task.id, task.status, task.command));
+                }
+                ToolOutput::ok(out)
+            }
+            other => ToolOutput::error(format!("unknown task op `{other}`")),
+        }
+    }
+
+    async fn handle_timer_tool(&mut self, args: &Value) -> ToolOutput {
+        let seconds = args
+            .get("seconds")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            .min(86_400);
+        let reason = args.get("reason").and_then(Value::as_str).unwrap_or("");
+        if seconds == 0 {
+            return ToolOutput::ok("timer: nothing to wait for");
+        }
+
+        let mut woken: Option<WakeEvent> = None;
+        let expired = tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(seconds)) => true,
+            event = self.wake_rx.recv() => {
+                woken = event;
+                false
+            }
+        };
+
+        match woken {
+            Some(event) => {
+                let source = event.source();
+                self.pending_wakes.push(event);
+                ToolOutput::ok(format!("woken by {source} while waiting (reason: {reason})"))
+            }
+            None if expired => {
+                ToolOutput::ok(format!("timer expired after {seconds}s (reason: {reason})"))
+            }
+            None => ToolOutput::ok(format!("wait ended after {seconds}s (reason: {reason})")),
+        }
     }
 
     async fn run_tool(&mut self, name: &str, arguments: Value) -> ToolOutput {
