@@ -11,7 +11,13 @@ use tokio::sync::mpsc;
 use crate::{
     approval::{ApprovalDecision, ApprovalRequest, Approver},
     context,
-    orchestrator::{task::TaskManager, wake::WakeEvent},
+    orchestrator::{
+        board::BoardAccess,
+        swarm::{AgentStatus, Swarm},
+        task::TaskManager,
+        wake::WakeEvent,
+        AgentId,
+    },
     prompts,
     provider::{openai::OpenAiCompatClient, ChatRequest, StreamEvent},
     session::{SessionEvent, SessionLog},
@@ -69,6 +75,17 @@ pub struct AgentOptions {
     pub approver: Arc<dyn Approver>,
 }
 
+/// Who an agent is inside a swarm.
+#[derive(Clone)]
+pub struct AgentIdentity {
+    pub swarm: Arc<Swarm>,
+    pub id: AgentId,
+    pub name: String,
+    pub parent: Option<AgentId>,
+    pub depth: usize,
+    pub deny: HashSet<String>,
+}
+
 /// A single agent instance with its own conversation.
 pub struct Agent {
     client: OpenAiCompatClient,
@@ -83,6 +100,7 @@ pub struct Agent {
     wake_tx: mpsc::UnboundedSender<WakeEvent>,
     wake_rx: mpsc::UnboundedReceiver<WakeEvent>,
     pending_wakes: Vec<WakeEvent>,
+    identity: Option<AgentIdentity>,
     always_allowed: HashSet<String>,
 }
 
@@ -111,6 +129,7 @@ impl Agent {
             wake_tx,
             wake_rx,
             pending_wakes: Vec::new(),
+            identity: None,
             always_allowed: HashSet::new(),
         }
     }
@@ -118,6 +137,43 @@ impl Agent {
     /// The conversation so far.
     pub fn messages(&self) -> &[Message] {
         &self.messages
+    }
+
+    /// Join a swarm as the root agent (L0).
+    pub fn attach(&mut self, swarm: Arc<Swarm>) {
+        let registration = swarm.register(None, self.wake_tx.clone(), 0);
+        self.identity = Some(AgentIdentity {
+            swarm,
+            id: registration.id,
+            name: registration.name,
+            parent: None,
+            depth: 0,
+            deny: HashSet::new(),
+        });
+    }
+
+    /// Join a swarm as a child of `parent`.
+    pub fn attach_child(
+        &mut self,
+        swarm: Arc<Swarm>,
+        parent: AgentId,
+        depth: usize,
+        deny: HashSet<String>,
+    ) {
+        let registration = swarm.register(Some(parent), self.wake_tx.clone(), depth);
+        self.identity = Some(AgentIdentity {
+            swarm,
+            id: registration.id,
+            name: registration.name,
+            parent: Some(parent),
+            depth,
+            deny,
+        });
+    }
+
+    /// Attach a session log after construction.
+    pub fn set_session(&mut self, session: SessionLog) {
+        self.session = Some(session);
     }
 
     /// Run one user turn until `call_finish` or a hard stop.
@@ -142,10 +198,19 @@ impl Agent {
                     context::DEFAULT_KEEP_RECENT_TOOL_RESULTS,
                 );
             }
+            let tool_specs: Vec<ToolSpec> = match &self.identity {
+                Some(identity) => self
+                    .tool_specs
+                    .iter()
+                    .filter(|spec| !identity.deny.contains(&spec.name))
+                    .cloned()
+                    .collect(),
+                None => self.tool_specs.clone(),
+            };
             let request = ChatRequest {
                 model: self.options.model.clone(),
                 messages: self.messages.clone(),
-                tools: self.tool_specs.clone(),
+                tools: tool_specs,
                 temperature: None,
                 max_tokens: None,
             };
@@ -214,6 +279,16 @@ impl Agent {
             let mut outcome: Option<TurnOutcome> = None;
 
             for call in &turn.tool_calls {
+                if let Some(identity) = &self.identity {
+                    if identity.deny.contains(&call.name) {
+                        results.push(ContentPart::ToolResult {
+                            call_id: call.id.clone(),
+                            content: format!("tool `{}` is not available to this agent", call.name),
+                            is_error: true,
+                        });
+                        continue;
+                    }
+                }
                 if let Some(outcome) = &outcome {
                     results.push(ContentPart::ToolResult {
                         call_id: call.id.clone(),
@@ -330,6 +405,38 @@ impl Agent {
                     continue;
                 }
 
+                if call.name == "board" {
+                    let arguments: Value =
+                        serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
+                    let output = self.handle_board_tool(&arguments);
+                    results.push(ContentPart::ToolResult {
+                        call_id: call.id.clone(),
+                        content: output.content.clone(),
+                        is_error: output.is_error,
+                    });
+                    on_event(&AgentEvent::ToolResult {
+                        name: call.name.clone(),
+                        output,
+                    });
+                    continue;
+                }
+
+                if call.name == "subagent" {
+                    let arguments: Value =
+                        serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
+                    let output = self.handle_subagent_tool(&arguments);
+                    results.push(ContentPart::ToolResult {
+                        call_id: call.id.clone(),
+                        content: output.content.clone(),
+                        is_error: output.is_error,
+                    });
+                    on_event(&AgentEvent::ToolResult {
+                        name: call.name.clone(),
+                        output,
+                    });
+                    continue;
+                }
+
                 let arguments: Value = match serde_json::from_str(&call.arguments) {
                     Ok(arguments) => arguments,
                     Err(error) => {
@@ -382,6 +489,287 @@ impl Agent {
             status: FinishStatus::Failed,
             summary: reason,
         })
+    }
+
+    fn handle_board_tool(&self, args: &Value) -> ToolOutput {
+        let Some(identity) = self.identity.as_ref() else {
+            return ToolOutput::error("agent is not attached to a swarm");
+        };
+        let board = args.get("board").and_then(Value::as_str);
+        let op = args.get("op").and_then(Value::as_str).unwrap_or("read");
+        match op {
+            "create" => {
+                let Some(board) = board else {
+                    return ToolOutput::error("board create requires `board`");
+                };
+                match identity.swarm.create_board(board, identity.id) {
+                    Ok(()) => ToolOutput::ok(format!("board `{board}` created; you have rw access")),
+                    Err(error) => ToolOutput::error(format!("{error:#}")),
+                }
+            }
+            "post" => {
+                let (Some(board), Some(message)) =
+                    (board, args.get("message").and_then(Value::as_str))
+                else {
+                    return ToolOutput::error("board post requires `board` and `message`");
+                };
+                match identity
+                    .swarm
+                    .board_post(board, identity.id, &identity.name, message)
+                {
+                    Ok(notified) => {
+                        for agent in notified {
+                            identity.swarm.send(
+                                agent,
+                                WakeEvent::BoardMention {
+                                    board: board.to_string(),
+                                    from: identity.name.clone(),
+                                    message: message.to_string(),
+                                },
+                            );
+                        }
+                        ToolOutput::ok(format!("posted to `{board}`"))
+                    }
+                    Err(error) => ToolOutput::error(format!("{error:#}")),
+                }
+            }
+            "read" => {
+                let Some(board) = board else {
+                    return ToolOutput::error("board read requires `board`");
+                };
+                let since = args.get("since").and_then(Value::as_u64).unwrap_or(0);
+                match identity.swarm.board_read(board, identity.id, since) {
+                    Ok(messages) => {
+                        if messages.is_empty() {
+                            return ToolOutput::ok("(no new messages)");
+                        }
+                        let mut out = String::new();
+                        for message in messages {
+                            out.push_str(&format!(
+                                "#{} {}: {}\n",
+                                message.seq, message.from_name, message.text
+                            ));
+                        }
+                        ToolOutput::ok(out)
+                    }
+                    Err(error) => ToolOutput::error(format!("{error:#}")),
+                }
+            }
+            "list" => {
+                let boards = identity.swarm.board_visible(identity.id);
+                if boards.is_empty() {
+                    ToolOutput::ok("no boards")
+                } else {
+                    ToolOutput::ok(boards.join("\n"))
+                }
+            }
+            other => ToolOutput::error(format!("unknown board op `{other}`")),
+        }
+    }
+
+    fn handle_subagent_tool(&self, args: &Value) -> ToolOutput {
+        let Some(identity) = self.identity.as_ref() else {
+            return ToolOutput::error("agent is not attached to a swarm");
+        };
+        let op = args.get("op").and_then(Value::as_str).unwrap_or("list");
+        match op {
+            "spawn" => {
+                if identity.depth + 1 > identity.swarm.max_depth() {
+                    return ToolOutput::error(format!(
+                        "maximum subagent depth {} reached",
+                        identity.swarm.max_depth()
+                    ));
+                }
+                let Some(prompt) = args.get("prompt").and_then(Value::as_str) else {
+                    return ToolOutput::error("subagent spawn requires `prompt`");
+                };
+                let mut deny = identity.deny.clone();
+                if let Some(extra) = args.get("deny").and_then(Value::as_array) {
+                    for tool in extra.iter().filter_map(Value::as_str) {
+                        deny.insert(tool.to_string());
+                    }
+                }
+                let model = args
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| self.options.model.clone());
+
+                let mut child = Agent::new(
+                    self.client.clone(),
+                    AgentOptions {
+                        model,
+                        max_steps: self.options.max_steps,
+                        approver: self.options.approver.clone(),
+                    },
+                    self.tool_context.clone(),
+                    None,
+                    Vec::new(),
+                );
+                child.attach_child(
+                    identity.swarm.clone(),
+                    identity.id,
+                    identity.depth + 1,
+                    deny,
+                );
+                let (child_id, child_name) = match &child.identity {
+                    Some(child) => (child.id, child.name.clone()),
+                    None => return ToolOutput::error("failed to attach the subagent"),
+                };
+
+                if let Some(boards) = args.get("boards").and_then(Value::as_object) {
+                    for (board, access) in boards {
+                        let access = match access.as_str() {
+                            Some("rw") => BoardAccess::ReadWrite,
+                            Some("read") => BoardAccess::Read,
+                            _ => BoardAccess::None,
+                        };
+                        let _ = identity.swarm.create_board(board, identity.id);
+                        let _ = identity.swarm.set_board_access(board, child_id, access);
+                    }
+                }
+
+                let brief = match self.subagent_brief(prompt, &child_name, args.get("context")) {
+                    Ok(brief) => brief,
+                    Err(error) => return ToolOutput::error(format!("{error:#}")),
+                };
+                if let Some(session) = self.child_session(child_id) {
+                    child.set_session(session);
+                }
+
+                let swarm = identity.swarm.clone();
+                let parent_id = identity.id;
+                let handle = tokio::spawn(async move {
+                    let mut child = child;
+                    let outcome = child.run_turn(&brief, |_| {}).await;
+                    let (status, summary) = match outcome {
+                        Ok(outcome) => {
+                            let status = match outcome.status {
+                                FinishStatus::Done => "done",
+                                FinishStatus::Blocked => "blocked",
+                                FinishStatus::Failed => "failed",
+                            };
+                            (status.to_string(), outcome.summary)
+                        }
+                        Err(error) => ("failed".to_string(), format!("{error:#}")),
+                    };
+                    let agent_status = if status == "done" {
+                        AgentStatus::Finished
+                    } else {
+                        AgentStatus::Abnormal
+                    };
+                    swarm.set_status(child_id, agent_status);
+                    if let Some(wake) = swarm.sender(parent_id) {
+                        let _ = wake.send(WakeEvent::SubagentFinished {
+                            agent: child_id,
+                            name: child_name,
+                            status,
+                            summary,
+                        });
+                    }
+                });
+                identity.swarm.set_handle(child_id, handle);
+                ToolOutput::ok(format!(
+                    "spawned subagent {child_name} ({child_id}); you will be woken when it finishes"
+                ))
+            }
+            "list" => {
+                let lines = identity.swarm.describe_children(identity.id);
+                if lines.is_empty() {
+                    ToolOutput::ok("no subagents")
+                } else {
+                    ToolOutput::ok(lines.join("\n"))
+                }
+            }
+            "status" => {
+                let Some(id) = args
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .and_then(AgentId::parse)
+                else {
+                    return ToolOutput::error("subagent status requires `id` (for example agent:3)");
+                };
+                match identity.swarm.describe(id) {
+                    Some(text) => ToolOutput::ok(text),
+                    None => ToolOutput::error(format!("unknown agent {id}")),
+                }
+            }
+            "cancel" => {
+                let Some(id) = args
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .and_then(AgentId::parse)
+                else {
+                    return ToolOutput::error("subagent cancel requires `id`");
+                };
+                if identity.swarm.cancel(id) {
+                    ToolOutput::ok(format!("cancelled {id}"))
+                } else {
+                    ToolOutput::error(format!("could not cancel {id}"))
+                }
+            }
+            other => ToolOutput::error(format!("unknown subagent op `{other}`")),
+        }
+    }
+
+    fn subagent_brief(
+        &self,
+        prompt: &str,
+        child_name: &str,
+        context: Option<&Value>,
+    ) -> Result<String> {
+        let mut injected = String::new();
+        if let Some(context) = context {
+            if let Some(brief) = context.get("brief").and_then(Value::as_str) {
+                injected.push_str(&format!("\n### Brief\n{brief}\n"));
+            }
+            if let Some(files) = context.get("files").and_then(Value::as_array) {
+                for file in files {
+                    let Some(path) = file.get("path").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let resolved = self.tool_context.resolve(path);
+                    let content = std::fs::read_to_string(&resolved)
+                        .unwrap_or_else(|error| format!("<could not read: {error}>"));
+                    injected.push_str(&format!("\n### File: {path}\n```\n{content}\n```\n"));
+                }
+            }
+            if let Some(snippets) = context.get("snippets").and_then(Value::as_array) {
+                for snippet in snippets {
+                    let label = snippet
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .unwrap_or("snippet");
+                    let text = snippet.get("text").and_then(Value::as_str).unwrap_or_default();
+                    injected.push_str(&format!("\n### {label}\n```\n{text}\n```\n"));
+                }
+            }
+        }
+        let parent = self
+            .identity
+            .as_ref()
+            .map(|identity| identity.name.as_str())
+            .unwrap_or("main");
+        Ok(prompts::SUBAGENT_BRIEF
+            .replace("{{NAME}}", child_name)
+            .replace("{{PARENT}}", parent)
+            .replace("{{PROMPT}}", prompt)
+            .replace(
+                "{{CONTEXT}}",
+                if injected.is_empty() {
+                    "(none)"
+                } else {
+                    injected.as_str()
+                },
+            ))
+    }
+
+    fn child_session(&self, child: AgentId) -> Option<SessionLog> {
+        let session = self.session.as_ref()?;
+        let path = session.path();
+        let dir = path.parent()?.to_path_buf();
+        let stem = path.file_stem()?.to_str()?;
+        SessionLog::create(&dir, &format!("{stem}-sub-{}", child.0)).ok()
     }
 
     async fn handle_task_tool(&mut self, args: &Value) -> ToolOutput {

@@ -1,11 +1,13 @@
 //! Built-in tools.
 
+pub mod board;
 pub mod edit;
 pub mod fetch;
 pub mod finish;
 pub mod read;
 pub mod reread;
 pub mod shell;
+pub mod subagent;
 pub mod task;
 pub mod timer;
 pub mod todolist;
@@ -74,6 +76,8 @@ pub fn specs() -> Vec<ToolSpec> {
         timer::spec(),
         fetch::spec(),
         websearch::spec(),
+        board::spec(),
+        subagent::spec(),
         reread::spec(),
         todolist::spec(),
         finish::spec(),
@@ -89,6 +93,8 @@ pub async fn execute(name: &str, args: Value, ctx: &ToolContext) -> ToolOutput {
         "shell" => shell::run(args, ctx).await,
         "fetch" => fetch::run(args, ctx).await,
         "websearch" => websearch::run(args, ctx).await,
+        "board" => ToolOutput::error("board is handled by the agent loop"),
+        "subagent" => ToolOutput::error("subagent is handled by the agent loop"),
         "task" => ToolOutput::error("task is handled by the agent loop"),
         "timer" => ToolOutput::error("timer is handled by the agent loop"),
         "reread" => ToolOutput::error("reread is handled by the agent loop"),

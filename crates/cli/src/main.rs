@@ -13,6 +13,7 @@ use great_core::{
     agent::{Agent, AgentEvent, AgentOptions, FinishStatus, DEFAULT_MAX_STEPS},
     approval::{ApprovalDecision, Approver, AutoApprover, StdinApprover},
     config::Config,
+    orchestrator::swarm::Swarm,
     provider::openai::OpenAiCompatClient,
     session::{default_session_dir, SessionLog},
     tools::ToolContext,
@@ -118,6 +119,8 @@ async fn run_once(config_path: Option<&Path>, args: RunArgs) -> Result<()> {
     let tool_context =
         ToolContext::new(std::env::current_dir().context("getting the current directory")?);
     let mut agent = Agent::new(client, options, tool_context, session, history);
+    let swarm = Arc::new(Swarm::new(2));
+    agent.attach(swarm);
 
     let outcome = agent
         .run_turn(&args.prompt, |event| match event {
