@@ -81,3 +81,39 @@ fn run_inner(args: &Value, ctx: &ToolContext) -> Result<String> {
         path.display()
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn requires_a_unique_match() {
+        let dir = std::env::temp_dir();
+        let name = format!("great-edit-test-{}.txt", std::process::id());
+        let path = dir.join(&name);
+        std::fs::write(&path, "alpha beta alpha").expect("write fixture");
+        let context = ToolContext::new(dir);
+
+        let args = serde_json::json!({
+            "path": name,
+            "old_string": "alpha",
+            "new_string": "gamma"
+        });
+        let output = run(args, &context).await;
+        assert!(output.is_error, "ambiguous edit must fail");
+
+        let args = serde_json::json!({
+            "path": name,
+            "old_string": "alpha",
+            "new_string": "gamma",
+            "replace_all": true
+        });
+        let output = run(args, &context).await;
+        assert!(!output.is_error, "{}", output.content);
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read back"),
+            "gamma beta gamma"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+}

@@ -18,6 +18,7 @@ use great_core::{
     session::{default_session_dir, SessionLog},
     tools::ToolContext,
 };
+use great_protocol::Message;
 
 #[derive(Debug, Parser)]
 #[command(name = "great", version, about = "GreatShell: a fast TUI agent shell")]
@@ -34,6 +35,8 @@ struct Cli {
 enum Command {
     /// Run one headless agent turn.
     Run(RunArgs),
+    /// Open the interactive terminal UI.
+    Tui(TuiArgs),
 }
 
 #[derive(Debug, Args)]
@@ -54,25 +57,52 @@ struct RunArgs {
     resume: Option<PathBuf>,
 }
 
+#[derive(Debug, Args)]
+struct TuiArgs {
+    /// Provider name from the config.
+    #[arg(long)]
+    provider: Option<String>,
+    /// Model id.
+    #[arg(long)]
+    model: Option<String>,
+    /// Resume a previous session log (JSONL).
+    #[arg(long)]
+    resume: Option<PathBuf>,
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let Cli { config, command } = Cli::parse();
     match command {
         Command::Run(args) => run_once(config.as_deref(), args).await,
+        Command::Tui(args) => run_tui(config.as_deref(), args).await,
     }
 }
 
-async fn run_once(config_path: Option<&Path>, args: RunArgs) -> Result<()> {
+/// Provider, model, client and session resolved the same way for `run` and `tui`.
+struct AgentSetup {
+    provider_name: String,
+    model_id: String,
+    context_tokens: Option<u64>,
+    client: OpenAiCompatClient,
+    session: Option<SessionLog>,
+    history: Vec<Message>,
+}
+
+fn prepare_agent(
+    config_path: Option<&Path>,
+    provider: Option<String>,
+    model: Option<String>,
+    resume: Option<&Path>,
+) -> Result<AgentSetup> {
     let config = Config::load(config_path)?;
-    let provider_name = args
-        .provider
+    let provider_name = provider
         .or(config.agent.provider.clone())
         .context("no provider configured; pass --provider or set [agent].provider")?;
     let provider_config = config
         .provider(&provider_name)
         .with_context(|| format!("unknown provider `{provider_name}`"))?;
-    let model_id = args
-        .model
+    let model_id = model
         .or(config.agent.model.clone())
         .or_else(|| {
             provider_config
@@ -83,23 +113,56 @@ async fn run_once(config_path: Option<&Path>, args: RunArgs) -> Result<()> {
         })
         .context("no model configured; pass --model")?;
 
-    let (session, history) = match &args.resume {
+    let (session, history) = match resume {
         Some(path) => {
             let history = SessionLog::load_messages(path)?;
             (Some(SessionLog::open(path)?), history)
         }
         None => {
             let dir = default_session_dir();
-            let name = format!(
-                "session-{}",
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map(|elapsed| elapsed.as_secs())
-                    .unwrap_or(0)
-            );
+            let name = format!("session-{}", unix_timestamp());
             (Some(SessionLog::create(&dir, &name)?), Vec::new())
         }
     };
+
+    let context_tokens = provider_config
+        .models
+        .as_ref()
+        .and_then(|models| models.iter().find(|model| model.id == model_id))
+        .and_then(|model| model.context);
+    let client = OpenAiCompatClient::new(provider_config)?;
+
+    Ok(AgentSetup {
+        provider_name,
+        model_id,
+        context_tokens,
+        client,
+        session,
+        history,
+    })
+}
+
+fn unix_timestamp() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0)
+}
+
+async fn run_once(config_path: Option<&Path>, args: RunArgs) -> Result<()> {
+    let AgentSetup {
+        model_id,
+        context_tokens,
+        client,
+        session,
+        history,
+        ..
+    } = prepare_agent(
+        config_path,
+        args.provider,
+        args.model,
+        args.resume.as_deref(),
+    )?;
     if let Some(session) = &session {
         eprintln!("[session] {}", session.path().display());
     }
@@ -110,12 +173,6 @@ async fn run_once(config_path: Option<&Path>, args: RunArgs) -> Result<()> {
         Arc::new(StdinApprover)
     };
 
-    let context_tokens = provider_config
-        .models
-        .as_ref()
-        .and_then(|models| models.iter().find(|model| model.id == model_id))
-        .and_then(|model| model.context);
-    let client = OpenAiCompatClient::new(provider_config)?;
     let options = AgentOptions {
         model: model_id,
         max_steps: DEFAULT_MAX_STEPS,
@@ -169,6 +226,36 @@ async fn run_once(config_path: Option<&Path>, args: RunArgs) -> Result<()> {
         );
     }
     Ok(())
+}
+
+async fn run_tui(config_path: Option<&Path>, args: TuiArgs) -> Result<()> {
+    let AgentSetup {
+        provider_name,
+        model_id,
+        context_tokens,
+        client,
+        session,
+        history,
+    } = prepare_agent(
+        config_path,
+        args.provider,
+        args.model,
+        args.resume.as_deref(),
+    )?;
+    let session_label = session
+        .as_ref()
+        .map(|session| session.path().display().to_string())
+        .unwrap_or_else(|| "no session".to_string());
+    great_tui::run(great_tui::TuiOptions {
+        provider: provider_name,
+        model: model_id,
+        session_label,
+        client,
+        context_tokens,
+        session,
+        history,
+    })
+    .await
 }
 
 fn truncate(text: &str, limit: usize) -> String {

@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 great-core.workspace = true
 great-protocol.workspace = true
+great-tui.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 tokio.workspace = true
