@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod approval;
+pub mod asker;
 pub mod config;
 pub mod context;
 pub mod orchestrator;

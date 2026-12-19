@@ -9,7 +9,7 @@ use ratatui::{
 };
 
 use crate::{
-    app::{App, BlockKind, Focus, VisibleLine},
+    app::{App, BlockKind, Focus, PendingQuestion, VisibleLine},
     wrap::wrap,
 };
 
@@ -22,10 +22,12 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let input_width = area.width.saturating_sub(2).max(1) as usize;
     let input_lines = wrap(&app.input.text(), input_width).len().clamp(1, 8);
     let input_height = input_lines as u16 + 2;
+    let question_area_height = question_height(app, area);
 
     let chunks = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(3),
+        Constraint::Length(question_area_height),
         Constraint::Length(input_height),
         Constraint::Length(1),
     ])
@@ -33,8 +35,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 
     draw_header(frame, chunks[0], app);
     draw_main(frame, chunks[1], app);
-    draw_input(frame, chunks[2], app);
-    draw_status(frame, chunks[3], app);
+    draw_question(frame, chunks[2], app);
+    draw_input(frame, chunks[3], app);
+    draw_status(frame, chunks[4], app);
 
     if app.approval.is_some() {
         draw_approval(frame, area, app);
@@ -147,6 +150,49 @@ fn block_style(kind: BlockKind) -> (&'static str, Style) {
     }
 }
 
+/// Height reserved for the pending question, if any.
+fn question_height(app: &App, area: Rect) -> u16 {
+    let Some(question) = app.pending_question() else {
+        return 0;
+    };
+    let inner = area.width.saturating_sub(2).max(1) as usize;
+    let lines = wrap(&question_text(question), inner).len() as u16;
+    let max = (area.height / 2).max(3);
+    lines.saturating_add(2).clamp(3, max)
+}
+
+/// The question plus its numbered options, one per line.
+fn question_text(question: &PendingQuestion) -> String {
+    render_question(&question.question, &question.options)
+}
+
+fn render_question(question: &str, options: &[String]) -> String {
+    let mut text = question.to_string();
+    for (index, option) in options.iter().enumerate() {
+        text.push('\n');
+        text.push_str(&format!("{}. {option}", index + 1));
+    }
+    text
+}
+
+fn draw_question(frame: &mut Frame, area: Rect, app: &App) {
+    let Some(question) = app.pending_question() else {
+        return;
+    };
+    if area.width < 4 || area.height < 3 {
+        return;
+    }
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::new().fg(Color::Yellow))
+        .title(" question ");
+    let paragraph = Paragraph::new(question_text(question))
+        .block(block)
+        .wrap(Wrap { trim: false })
+        .style(Style::new().fg(Color::Yellow));
+    frame.render_widget(paragraph, area);
+}
+
 fn draw_side_panel(frame: &mut Frame, area: Rect, app: &App) {
     let block = Block::default()
         .borders(Borders::ALL)
@@ -154,6 +200,8 @@ fn draw_side_panel(frame: &mut Frame, area: Rect, app: &App) {
         .title(" agent ");
     let state = if app.approval.is_some() {
         "approval"
+    } else if app.pending_question().is_some() {
+        "question"
     } else if app.running {
         "running"
     } else {
@@ -208,14 +256,18 @@ fn draw_side_panel(frame: &mut Frame, area: Rect, app: &App) {
 fn state_style(state: &str) -> Style {
     match state {
         "running" => Style::new().fg(Color::Yellow),
+        "question" => Style::new().fg(Color::Yellow),
         "approval" => Style::new().fg(Color::Red),
         _ => Style::new().fg(Color::Green),
     }
 }
 
 fn draw_input(frame: &mut Frame, area: Rect, app: &App) {
-    let focused = app.focus == Focus::Input && app.approval.is_none();
-    let border_style = if app.running {
+    let answering = app.pending_question().is_some();
+    let focused = app.approval.is_none() && (answering || app.focus == Focus::Input);
+    let border_style = if answering {
+        Style::new().fg(Color::Yellow)
+    } else if app.running {
         Style::new().fg(Color::DarkGray)
     } else if focused {
         Style::new().fg(Color::Cyan)
@@ -225,8 +277,8 @@ fn draw_input(frame: &mut Frame, area: Rect, app: &App) {
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(border_style)
-        .title(" message ");
-    let text_style = if app.running {
+        .title(if answering { " answer " } else { " message " });
+    let text_style = if app.running && !answering {
         Style::new().fg(Color::DarkGray)
     } else {
         Style::new()
@@ -258,12 +310,21 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
             "approval",
             Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
         )
+    } else if app.pending_question().is_some() {
+        (
+            "question",
+            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+        )
     } else if app.running {
         ("running", Style::new().fg(Color::Yellow))
     } else {
         ("idle", Style::new().fg(Color::Green))
     };
-    let hints = "Enter send · Ctrl+J newline · PgUp/PgDn scroll · Tab focus · Ctrl+C quit";
+    let hints = if app.pending_question().is_some() {
+        "Enter answer · Esc skip · Ctrl+J newline · Ctrl+C quit"
+    } else {
+        "Enter send · Ctrl+J newline · PgUp/PgDn scroll · Tab focus · Ctrl+C quit"
+    };
     let line = Line::from(vec![
         Span::styled(format!(" {label} "), style),
         Span::styled(format!("· {}", app.status), Style::new().fg(Color::Gray)),
@@ -343,4 +404,23 @@ fn centered(area: Rect, percent_x: u16, percent_y: u16) -> Rect {
     ])
     .split(vertical[1]);
     horizontal[1]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renders_the_question_with_numbered_options() {
+        let options = vec!["sqlite".to_string(), "postgres".to_string()];
+        assert_eq!(
+            render_question("Which database?", &options),
+            "Which database?\n1. sqlite\n2. postgres"
+        );
+    }
+
+    #[test]
+    fn renders_a_bare_question_without_options() {
+        assert_eq!(render_question("Continue?", &[]), "Continue?");
+    }
 }

@@ -12,6 +12,7 @@ use clap::{Args, Parser, Subcommand};
 use great_core::{
     agent::{Agent, AgentEvent, AgentOptions, FinishStatus, DEFAULT_MAX_STEPS},
     approval::{ApprovalDecision, Approver, AutoApprover, StdinApprover},
+    asker::{Asker, StdAsker},
     config::Config,
     orchestrator::swarm::Swarm,
     provider::openai::OpenAiCompatClient,
@@ -172,11 +173,13 @@ async fn run_once(config_path: Option<&Path>, args: RunArgs) -> Result<()> {
     } else {
         Arc::new(StdinApprover)
     };
+    let asker: Arc<dyn Asker> = Arc::new(StdAsker);
 
     let options = AgentOptions {
         model: model_id,
         max_steps: DEFAULT_MAX_STEPS,
         approver,
+        asker,
         context_tokens,
     };
     let tool_context =

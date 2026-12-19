@@ -10,6 +10,7 @@ use tokio::sync::mpsc;
 
 use crate::{
     approval::{ApprovalDecision, ApprovalRequest, Approver},
+    asker::Asker,
     context,
     orchestrator::{
         board::BoardAccess,
@@ -77,6 +78,7 @@ pub struct AgentOptions {
     pub model: String,
     pub max_steps: usize,
     pub approver: Arc<dyn Approver>,
+    pub asker: Arc<dyn Asker>,
     /// Model context window in tokens, when known.
     pub context_tokens: Option<u64>,
 }
@@ -380,6 +382,22 @@ impl Agent {
                     continue;
                 }
 
+                if call.name == "askuser" {
+                    let arguments: Value =
+                        serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
+                    let output = self.handle_askuser_tool(&arguments).await;
+                    results.push(ContentPart::ToolResult {
+                        call_id: call.id.clone(),
+                        content: output.content.clone(),
+                        is_error: output.is_error,
+                    });
+                    on_event(&AgentEvent::ToolResult {
+                        name: call.name.clone(),
+                        output,
+                    });
+                    continue;
+                }
+
                 if call.name == "task" {
                     let arguments: Value =
                         serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
@@ -610,6 +628,7 @@ impl Agent {
                         model,
                         max_steps: self.options.max_steps,
                         approver: self.options.approver.clone(),
+                        asker: self.options.asker.clone(),
                         context_tokens: self.options.context_tokens,
                     },
                     self.tool_context.clone(),
@@ -974,6 +993,17 @@ impl Agent {
                 ToolOutput::ok(format!("timer expired after {seconds}s (reason: {reason})"))
             }
             None => ToolOutput::ok(format!("wait ended after {seconds}s (reason: {reason})")),
+        }
+    }
+
+    async fn handle_askuser_tool(&self, args: &Value) -> ToolOutput {
+        let request = match tools::askuser::request(args) {
+            Ok(request) => request,
+            Err(error) => return ToolOutput::error(format!("{error:#}")),
+        };
+        match self.options.asker.ask(&request).await {
+            Some(answer) => ToolOutput::ok(answer),
+            None => ToolOutput::ok("the user did not answer"),
         }
     }
 

@@ -4,12 +4,13 @@
 //! terminal. They talk over two channels:
 //!
 //! * UI -> agent: [`app::UiCommand`] (submit a prompt, quit).
-//! * Agent -> UI: [`app::UiEvent`] (streamed agent events, turn results and
-//!   approval requests).
+//! * Agent -> UI: [`app::UiEvent`] (streamed agent events, turn results,
+//!   approval requests and questions).
 
 pub mod agent;
 pub mod app;
 pub mod approver;
+pub mod asker;
 pub mod input;
 pub mod ui;
 pub mod wrap;
@@ -30,6 +31,7 @@ use crossterm::{
 use great_core::{
     agent::{Agent, AgentOptions, DEFAULT_MAX_STEPS},
     approval::Approver,
+    asker::Asker,
     orchestrator::swarm::Swarm,
     provider::openai::OpenAiCompatClient,
     session::SessionLog,
@@ -42,6 +44,7 @@ use tokio::sync::mpsc;
 use crate::{
     app::{App, UiCommand, UiEvent},
     approver::TuiApprover,
+    asker::TuiAsker,
 };
 
 /// Everything the UI needs to start an agent session.
@@ -71,10 +74,12 @@ pub async fn run(options: TuiOptions) -> Result<()> {
     let (event_tx, mut event_rx) = mpsc::unbounded_channel::<UiEvent>();
 
     let approver: Arc<dyn Approver> = Arc::new(TuiApprover::new(event_tx.clone()));
+    let asker: Arc<dyn Asker> = Arc::new(TuiAsker::new(event_tx.clone()));
     let agent_options = AgentOptions {
         model: model.clone(),
         max_steps: DEFAULT_MAX_STEPS,
         approver,
+        asker,
         context_tokens,
     };
     let tool_context =

@@ -1,11 +1,12 @@
 //! Application state for the GreatShell TUI.
 
-use std::{ops::Range, path::Path};
+use std::{collections::VecDeque, ops::Range, path::Path};
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use great_core::{
     agent::{AgentEvent, FinishStatus},
     approval::{ApprovalDecision, ApprovalRequest},
+    asker::AskRequest,
     tools::ToolOutput,
 };
 use tokio::sync::{mpsc, oneshot};
@@ -32,6 +33,10 @@ pub enum UiEvent {
     Approval {
         request: ApprovalRequest,
         reply: oneshot::Sender<ApprovalDecision>,
+    },
+    Question {
+        request: AskRequest,
+        reply: oneshot::Sender<Option<String>>,
     },
     Status(String),
 }
@@ -306,6 +311,13 @@ pub struct PendingApproval {
     reply: oneshot::Sender<ApprovalDecision>,
 }
 
+/// A question from the agent waiting for a free-text answer.
+pub struct PendingQuestion {
+    pub question: String,
+    pub options: Vec<String>,
+    reply: oneshot::Sender<Option<String>>,
+}
+
 /// All UI state.
 pub struct App {
     pub provider: String,
@@ -319,6 +331,7 @@ pub struct App {
     pub should_quit: bool,
     pub dirty: bool,
     pub approval: Option<PendingApproval>,
+    pub questions: VecDeque<PendingQuestion>,
     pub todos: Vec<String>,
     pub task_hints: Vec<String>,
 }
@@ -342,9 +355,15 @@ impl App {
             should_quit: false,
             dirty: true,
             approval: None,
+            questions: VecDeque::new(),
             todos: Vec::new(),
             task_hints: Vec::new(),
         }
+    }
+
+    /// The question currently shown in the answer field, if any.
+    pub fn pending_question(&self) -> Option<&PendingQuestion> {
+        self.questions.front()
     }
 
     /// Handle one message from the agent task or the approver.
@@ -376,6 +395,19 @@ impl App {
                     reply,
                 });
                 self.status = "waiting for approval".to_string();
+            }
+            UiEvent::Question { request, reply } => {
+                let first = self.questions.is_empty();
+                self.questions.push_back(PendingQuestion {
+                    question: request.question,
+                    options: request.options.unwrap_or_default(),
+                    reply,
+                });
+                self.focus = Focus::Input;
+                if first {
+                    self.input.clear();
+                    self.status = "the agent asks a question".to_string();
+                }
             }
             UiEvent::Status(text) => self.status = text,
         }
@@ -498,6 +530,12 @@ impl App {
             return;
         }
 
+        // A pending question turns the input box into the answer field.
+        if self.pending_question().is_some() {
+            self.on_question_key(key);
+            return;
+        }
+
         // Newline shortcuts, checked before generic character handling.
         if control && matches!(key.code, KeyCode::Char('j')) {
             self.input.newline();
@@ -552,6 +590,68 @@ impl App {
         }
     }
 
+    /// Keys while a question is pending: Enter answers, Esc skips, the rest edits.
+    fn on_question_key(&mut self, key: KeyEvent) {
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Esc => self.answer_question(None),
+            KeyCode::Enter => {
+                let newline = control
+                    || key.modifiers.contains(KeyModifiers::SHIFT)
+                    || key.modifiers.contains(KeyModifiers::ALT);
+                if newline {
+                    self.input.newline();
+                } else {
+                    let answer = self.input.take();
+                    self.answer_question(Some(answer));
+                }
+            }
+            KeyCode::PageUp => self.transcript.page_up(),
+            KeyCode::PageDown => self.transcript.page_down(),
+            KeyCode::Char('j') if control => self.input.newline(),
+            KeyCode::Char('u') if control => self.input.clear(),
+            KeyCode::Char(ch) if !control && !key.modifiers.contains(KeyModifiers::ALT) => {
+                self.input.insert_char(ch)
+            }
+            KeyCode::Backspace => self.input.backspace(),
+            KeyCode::Delete => self.input.delete(),
+            KeyCode::Left => self.input.left(),
+            KeyCode::Right => self.input.right(),
+            KeyCode::Up => self.input.up(),
+            KeyCode::Down => self.input.down(),
+            KeyCode::Home => self.input.home(),
+            KeyCode::End => self.input.end(),
+            _ => {}
+        }
+    }
+
+    /// Answer the front question and reveal the next one, if any.
+    fn answer_question(&mut self, answer: Option<String>) {
+        let Some(pending) = self.questions.pop_front() else {
+            return;
+        };
+        let answer = answer.and_then(|text| {
+            let text = text.trim().to_string();
+            if text.is_empty() {
+                None
+            } else {
+                Some(text)
+            }
+        });
+        let answered = answer.is_some();
+        if let Some(reply) = pending.reply {
+            let _ = reply.send(answer);
+        }
+        self.input.clear();
+        self.status = if !self.questions.is_empty() {
+            "the agent asks a question".to_string()
+        } else if answered {
+            "answered the question".to_string()
+        } else {
+            "skipped the question".to_string()
+        };
+    }
+
     fn resolve_approval(&mut self, decision: ApprovalDecision) {
         if let Some(pending) = self.approval.take() {
             let _ = pending.reply.send(decision);
@@ -566,6 +666,10 @@ impl App {
     fn submit(&mut self, commands: &mpsc::Sender<UiCommand>) {
         if self.approval.is_some() {
             self.status = "answer the approval prompt first".to_string();
+            return;
+        }
+        if self.pending_question().is_some() {
+            self.status = "answer the question first".to_string();
             return;
         }
         if self.running {
@@ -666,5 +770,64 @@ mod tests {
         app.submit(&tx);
         assert!(rx.try_recv().is_err());
         assert_eq!(app.input.text(), "hello");
+    }
+
+    fn ask(app: &mut App, question: &str) -> oneshot::Receiver<Option<String>> {
+        let (reply, answer) = oneshot::channel();
+        app.on_ui_event(UiEvent::Question {
+            request: AskRequest {
+                question: question.to_string(),
+                options: None,
+            },
+            reply,
+        });
+        answer
+    }
+
+    #[test]
+    fn enter_answers_the_pending_question() {
+        let mut app = app();
+        let (tx, _rx) = mpsc::channel(1);
+        let mut answer = ask(&mut app, "continue?");
+        app.input.insert_str("yes");
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &tx);
+        assert_eq!(answer.try_recv().expect("answer"), Some("yes".to_string()));
+        assert!(app.pending_question().is_none());
+        assert!(app.input.is_empty());
+    }
+
+    #[test]
+    fn esc_skips_the_pending_question() {
+        let mut app = app();
+        let (tx, _rx) = mpsc::channel(1);
+        let mut answer = ask(&mut app, "continue?");
+        app.input.insert_str("ignored");
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &tx);
+        assert_eq!(answer.try_recv().expect("answer"), None);
+        assert!(app.pending_question().is_none());
+    }
+
+    #[test]
+    fn input_is_not_forwarded_while_a_question_is_pending() {
+        let mut app = app();
+        let (tx, mut rx) = mpsc::channel(1);
+        let _answer = ask(&mut app, "continue?");
+        app.input.insert_str("hello");
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &tx);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn queued_questions_are_answered_in_order() {
+        let mut app = app();
+        let (tx, _rx) = mpsc::channel(1);
+        let mut first = ask(&mut app, "one?");
+        let mut second = ask(&mut app, "two?");
+        app.input.insert_str("a");
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &tx);
+        app.input.insert_str("b");
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &tx);
+        assert_eq!(first.try_recv().expect("first"), Some("a".to_string()));
+        assert_eq!(second.try_recv().expect("second"), Some("b".to_string()));
     }
 }
