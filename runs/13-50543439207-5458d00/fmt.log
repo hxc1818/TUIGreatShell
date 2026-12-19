@@ -1,0 +1,59 @@
+Diff in /home/runner/work/TUIGreatShell/TUIGreatShell/crates/core/src/agent/mod.rs:413:
+                 let Some(id) = args.get("id").and_then(Value::as_str) else {
+                     return ToolOutput::error("task log requires `id`");
+                 };
+-                let lines = args
+-                    .get("tail_lines")
+-                    .and_then(Value::as_u64)
+-                    .unwrap_or(50) as usize;
++                let lines = args.get("tail_lines").and_then(Value::as_u64).unwrap_or(50) as usize;
+                 match self.tasks.log(id, lines).await {
+                     Ok(snapshot) => ToolOutput::ok(format!(
+                         "task {} · {} · {}\n--- output (tail) ---\n{}",
+Diff in /home/runner/work/TUIGreatShell/TUIGreatShell/crates/core/src/agent/mod.rs:441:
+                 }
+                 let mut out = String::new();
+                 for task in tasks {
+-                    out.push_str(&format!("{} · {} · {}\n", task.id, task.status, task.command));
++                    out.push_str(&format!(
++                        "{} · {} · {}\n",
++                        task.id, task.status, task.command
++                    ));
+                 }
+                 ToolOutput::ok(out)
+             }
+Diff in /home/runner/work/TUIGreatShell/TUIGreatShell/crates/core/src/agent/mod.rs:473:
+             Some(event) => {
+                 let source = event.source();
+                 self.pending_wakes.push(event);
+-                ToolOutput::ok(format!("woken by {source} while waiting (reason: {reason})"))
++                ToolOutput::ok(format!(
++                    "woken by {source} while waiting (reason: {reason})"
++                ))
+             }
+             None if expired => {
+                 ToolOutput::ok(format!("timer expired after {seconds}s (reason: {reason})"))
+Diff in /home/runner/work/TUIGreatShell/TUIGreatShell/crates/core/src/tools/fetch.rs:55:
+     let status = response.status();
+     let text = response.text().await.context("reading reader response")?;
+     if !status.is_success() {
+-        bail!("r.jina.ai returned {status}: {}", truncate_middle(&text, 500));
++        bail!(
++            "r.jina.ai returned {status}: {}",
++            truncate_middle(&text, 500)
++        );
+     }
+     Ok(truncate_middle(&text, MAX_CHARS))
+ }
+Diff in /home/runner/work/TUIGreatShell/TUIGreatShell/crates/core/src/tools/websearch.rs:52:
+     let status = response.status();
+     let text = response.text().await.context("reading search response")?;
+     if !status.is_success() {
+-        bail!("s.jina.ai returned {status}: {}", truncate_middle(&text, 500));
++        bail!(
++            "s.jina.ai returned {status}: {}",
++            truncate_middle(&text, 500)
++        );
+     }
+     Ok(truncate_middle(&text, MAX_CHARS))
+ }
