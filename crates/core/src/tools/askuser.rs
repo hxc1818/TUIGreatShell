@@ -80,8 +80,7 @@ mod tests {
 
     #[test]
     fn empty_options_are_dropped() {
-        let request =
-            request(&json!({ "question": "Continue?", "options": [] })).expect("request");
+        let request = request(&json!({ "question": "Continue?", "options": [] })).expect("request");
         assert_eq!(request.options, None);
     }
 }

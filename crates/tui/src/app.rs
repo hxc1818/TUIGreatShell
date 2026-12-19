@@ -639,9 +639,7 @@ impl App {
             }
         });
         let answered = answer.is_some();
-        if let Some(reply) = pending.reply {
-            let _ = reply.send(answer);
-        }
+        let _ = pending.reply.send(answer);
         self.input.clear();
         self.status = if !self.questions.is_empty() {
             "the agent asks a question".to_string()
