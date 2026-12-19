@@ -413,10 +413,7 @@ impl Agent {
                 let Some(id) = args.get("id").and_then(Value::as_str) else {
                     return ToolOutput::error("task log requires `id`");
                 };
-                let lines = args
-                    .get("tail_lines")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(50) as usize;
+                let lines = args.get("tail_lines").and_then(Value::as_u64).unwrap_or(50) as usize;
                 match self.tasks.log(id, lines).await {
                     Ok(snapshot) => ToolOutput::ok(format!(
                         "task {} · {} · {}\n--- output (tail) ---\n{}",
@@ -441,7 +438,10 @@ impl Agent {
                 }
                 let mut out = String::new();
                 for task in tasks {
-                    out.push_str(&format!("{} · {} · {}\n", task.id, task.status, task.command));
+                    out.push_str(&format!(
+                        "{} · {} · {}\n",
+                        task.id, task.status, task.command
+                    ));
                 }
                 ToolOutput::ok(out)
             }
@@ -473,7 +473,9 @@ impl Agent {
             Some(event) => {
                 let source = event.source();
                 self.pending_wakes.push(event);
-                ToolOutput::ok(format!("woken by {source} while waiting (reason: {reason})"))
+                ToolOutput::ok(format!(
+                    "woken by {source} while waiting (reason: {reason})"
+                ))
             }
             None if expired => {
                 ToolOutput::ok(format!("timer expired after {seconds}s (reason: {reason})"))

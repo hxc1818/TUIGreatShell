@@ -55,7 +55,10 @@ async fn run_inner(args: &Value, _ctx: &ToolContext) -> Result<String> {
     let status = response.status();
     let text = response.text().await.context("reading reader response")?;
     if !status.is_success() {
-        bail!("r.jina.ai returned {status}: {}", truncate_middle(&text, 500));
+        bail!(
+            "r.jina.ai returned {status}: {}",
+            truncate_middle(&text, 500)
+        );
     }
     Ok(truncate_middle(&text, MAX_CHARS))
 }
