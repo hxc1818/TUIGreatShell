@@ -74,7 +74,11 @@ impl BoardRegistry {
             .boards
             .get_mut(board)
             .ok_or_else(|| anyhow::anyhow!("unknown board `{board}`"))?;
-        let access = entry.access.get(&from).copied().unwrap_or(BoardAccess::None);
+        let access = entry
+            .access
+            .get(&from)
+            .copied()
+            .unwrap_or(BoardAccess::None);
         if access < BoardAccess::ReadWrite {
             bail!("agent `{from_name}` cannot write to board `{board}`");
         }
@@ -100,7 +104,12 @@ impl BoardRegistry {
         Ok(mentions
             .into_iter()
             .filter(|agent| {
-                entry.access.get(agent).copied().unwrap_or(BoardAccess::None) >= BoardAccess::Read
+                entry
+                    .access
+                    .get(agent)
+                    .copied()
+                    .unwrap_or(BoardAccess::None)
+                    >= BoardAccess::Read
             })
             .collect())
     }
@@ -111,7 +120,13 @@ impl BoardRegistry {
             .boards
             .get(board)
             .ok_or_else(|| anyhow::anyhow!("unknown board `{board}`"))?;
-        if entry.access.get(&agent).copied().unwrap_or(BoardAccess::None) < BoardAccess::Read {
+        if entry
+            .access
+            .get(&agent)
+            .copied()
+            .unwrap_or(BoardAccess::None)
+            < BoardAccess::Read
+        {
             bail!("agent {agent} cannot read board `{board}`");
         }
         Ok(entry
@@ -127,7 +142,12 @@ impl BoardRegistry {
         self.boards
             .iter()
             .filter(|(_, entry)| {
-                entry.access.get(&agent).copied().unwrap_or(BoardAccess::None) >= BoardAccess::Read
+                entry
+                    .access
+                    .get(&agent)
+                    .copied()
+                    .unwrap_or(BoardAccess::None)
+                    >= BoardAccess::Read
             })
             .map(|(name, _)| name.as_str())
             .collect()
@@ -162,8 +182,12 @@ mod tests {
         let main = AgentId(0);
         let reader = AgentId(1);
         let blind = AgentId(2);
-        boards.set_access("findings", main, BoardAccess::ReadWrite).unwrap();
-        boards.set_access("findings", reader, BoardAccess::Read).unwrap();
+        boards
+            .set_access("findings", main, BoardAccess::ReadWrite)
+            .unwrap();
+        boards
+            .set_access("findings", reader, BoardAccess::Read)
+            .unwrap();
         (boards, main, reader, blind)
     }
 
@@ -195,8 +219,12 @@ mod tests {
     #[test]
     fn cursor_reads_only_new_messages() {
         let (mut boards, main, reader, _) = registry();
-        boards.post("findings", main, "main", "first", |_| None).unwrap();
-        boards.post("findings", main, "main", "second", |_| None).unwrap();
+        boards
+            .post("findings", main, "main", "first", |_| None)
+            .unwrap();
+        boards
+            .post("findings", main, "main", "second", |_| None)
+            .unwrap();
         let all = boards.read("findings", reader, 0).unwrap();
         assert_eq!(all.len(), 2);
         let new = boards.read("findings", reader, all[0].seq).unwrap();
@@ -207,7 +235,9 @@ mod tests {
     #[test]
     fn write_requires_readwrite_access() {
         let (mut boards, _, reader, _) = registry();
-        assert!(boards.post("findings", reader, "reader", "hi", |_| None).is_err());
+        assert!(boards
+            .post("findings", reader, "reader", "hi", |_| None)
+            .is_err());
     }
 
     #[test]
