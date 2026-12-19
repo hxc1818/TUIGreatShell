@@ -1,0 +1,4 @@
+/target
+/.greatshell
+/ci-branch
+*.log

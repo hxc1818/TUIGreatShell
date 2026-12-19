@@ -1,0 +1,19 @@
+# GreatShell configuration example.
+# Copy to %APPDATA%\GreatShell\config.toml (global) or .greatshell.toml (project).
+
+[agent]
+provider = "opencodego"
+model = "glm-5.1"
+
+[providers.custom]
+base_url = "https://api.example.com/v1"
+api_key = "env:GREATSHELL_API_KEY"
+models = [
+  { id = "my-model", context = 200000, max_output = 32000, supports_tools = true },
+]
+
+[providers.opencodego]
+# Local OpenCode Go proxy (for example `bizkut/opencode-proxy`) on port 8787.
+base_url = "http://127.0.0.1:8787/v1"
+api_key = "unused"
+# Omit `models` to discover them from /v1/models.

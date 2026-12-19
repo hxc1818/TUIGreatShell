@@ -1,0 +1,195 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check (fmt, clippy, check)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: cargo fmt
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p ci-logs
+          cargo fmt --all -- --check 2>&1 | tee ci-logs/fmt.log
+
+      - name: cargo clippy
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p ci-logs
+          cargo clippy --workspace --all-targets -- -D warnings 2>&1 | tee ci-logs/clippy.log
+
+      - name: cargo check
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p ci-logs
+          cargo check --workspace 2>&1 | tee ci-logs/check.log
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-check
+          path: ci-logs/
+
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: cargo test
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p ci-logs
+          cargo test --workspace 2>&1 | tee "ci-logs/test-${{ matrix.os }}.log"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-test-${{ matrix.os }}
+          path: ci-logs/
+
+  build:
+    name: Build (windows-latest)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: cargo build (release)
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p ci-logs
+          cargo build --release --workspace 2>&1 | tee ci-logs/build.log
+
+      - name: Package binary
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path target/release/great.exe -DestinationPath dist/great-windows-x86_64.zip -Force
+          if (Test-Path Cargo.lock) { Copy-Item Cargo.lock dist/ }
+
+      - name: Upload binary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bin-windows
+          path: dist/
+          if-no-files-found: ignore
+
+  # Publishes every run's logs/binaries to the orphan `ci` branch. The `ci`
+  # branch is intentionally not part of the `on:` triggers above, so writing to
+  # it can never re-trigger this workflow. No concurrency block: the publish
+  # push must never be cancelled mid-flight.
+  publish:
+    name: Publish CI results
+    needs: [check, test, build]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          path: artifacts
+          pattern: '*'
+          merge-multiple: true
+
+      - name: Publish run artifacts to the ci branch
+        shell: bash
+        run: |
+          set -e
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git fetch origin ci || true
+          git worktree remove --force ci-branch || true
+
+          if git rev-parse --verify origin/ci >/dev/null 2>&1; then
+            git worktree add -B ci ci-branch origin/ci
+          else
+            # First publish: bootstrap the orphan `ci` branch.
+            git worktree add --detach ci-branch
+            (
+              cd ci-branch
+              git checkout --orphan ci
+              git rm -rf . || true
+            )
+          fi
+
+          RUN_DIR="runs/${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ID}-${GITHUB_SHA::7}"
+          mkdir -p "ci-branch/${RUN_DIR}"
+          if [ -d artifacts ]; then
+            cp -R artifacts/. "ci-branch/${RUN_DIR}/"
+          fi
+
+          cat > ci-branch/STATUS.md <<EOF
+          # CI status
+
+          - Latest run number: ${GITHUB_RUN_NUMBER}
+          - Commit: ${GITHUB_SHA}
+          - Date (UTC): $(date -u '+%Y-%m-%d %H:%M:%S')
+          - Conclusion: ${{ contains(needs.*.result, 'failure') && 'failure' || 'success' }}
+          - Workflow run: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          - Artifacts: ${RUN_DIR}/
+          EOF
+
+          # Keep only the newest 20 run directories.
+          ls -1dt ci-branch/runs/*/ 2>/dev/null | tail -n +21 | xargs -r rm -rf || true
+
+          cd ci-branch
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Nothing to publish"
+          else
+            git commit -m "ci: publish run ${GITHUB_RUN_NUMBER} [skip ci]"
+            git push origin HEAD:ci
+          fi
