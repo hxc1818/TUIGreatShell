@@ -64,7 +64,8 @@ impl ContextManager {
             if self.protected.contains(&call_id) {
                 continue;
             }
-            let ContentPart::ToolResult { content, .. } = &mut messages[message_index].parts[part_index]
+            let ContentPart::ToolResult { content, .. } =
+                &mut messages[message_index].parts[part_index]
             else {
                 continue;
             };

@@ -9,8 +9,7 @@ use serde_json::Value;
 
 use crate::{
     approval::{ApprovalDecision, ApprovalRequest, Approver},
-    context,
-    prompts,
+    context, prompts,
     provider::{openai::OpenAiCompatClient, ChatRequest, StreamEvent},
     session::{SessionEvent, SessionLog},
     tools::{self, ToolContext, ToolOutput},
@@ -117,8 +116,10 @@ impl Agent {
 
         for _step in 0..self.options.max_steps {
             if context::messages_chars(&self.messages) > context::DEFAULT_PRUNE_AFTER_CHARS {
-                self.context
-                    .prune(&mut self.messages, context::DEFAULT_KEEP_RECENT_TOOL_RESULTS);
+                self.context.prune(
+                    &mut self.messages,
+                    context::DEFAULT_KEEP_RECENT_TOOL_RESULTS,
+                );
             }
             let request = ChatRequest {
                 model: self.options.model.clone(),
