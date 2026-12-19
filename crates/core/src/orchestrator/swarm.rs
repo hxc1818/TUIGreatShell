@@ -1,9 +1,6 @@
 //! Shared multi-agent state: registry, names and boards.
 
-use std::{
-    collections::HashMap,
-    sync::Mutex,
-};
+use std::{collections::HashMap, sync::Mutex};
 
 use tokio::sync::mpsc;
 
@@ -292,7 +289,9 @@ impl Swarm {
         self.boards
             .lock()
             .expect("boards")
-            .post(board, from, from_name, text, |name| names.get(name).copied())
+            .post(board, from, from_name, text, |name| {
+                names.get(name).copied()
+            })
     }
 
     /// Read board messages after a cursor.

@@ -503,7 +503,9 @@ impl Agent {
                     return ToolOutput::error("board create requires `board`");
                 };
                 match identity.swarm.create_board(board, identity.id) {
-                    Ok(()) => ToolOutput::ok(format!("board `{board}` created; you have rw access")),
+                    Ok(()) => {
+                        ToolOutput::ok(format!("board `{board}` created; you have rw access"))
+                    }
                     Err(error) => ToolOutput::error(format!("{error:#}")),
                 }
             }
@@ -639,6 +641,7 @@ impl Agent {
 
                 let swarm = identity.swarm.clone();
                 let parent_id = identity.id;
+                let wake_name = child_name.clone();
                 let handle = tokio::spawn(async move {
                     let mut child = child;
                     let outcome = child.run_turn(&brief, |_| {}).await;
@@ -662,7 +665,7 @@ impl Agent {
                     if let Some(wake) = swarm.sender(parent_id) {
                         let _ = wake.send(WakeEvent::SubagentFinished {
                             agent: child_id,
-                            name: child_name,
+                            name: wake_name,
                             status,
                             summary,
                         });
@@ -687,7 +690,9 @@ impl Agent {
                     .and_then(Value::as_str)
                     .and_then(AgentId::parse)
                 else {
-                    return ToolOutput::error("subagent status requires `id` (for example agent:3)");
+                    return ToolOutput::error(
+                        "subagent status requires `id` (for example agent:3)",
+                    );
                 };
                 match identity.swarm.describe(id) {
                     Some(text) => ToolOutput::ok(text),
@@ -740,7 +745,10 @@ impl Agent {
                         .get("label")
                         .and_then(Value::as_str)
                         .unwrap_or("snippet");
-                    let text = snippet.get("text").and_then(Value::as_str).unwrap_or_default();
+                    let text = snippet
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
                     injected.push_str(&format!("\n### {label}\n```\n{text}\n```\n"));
                 }
             }
