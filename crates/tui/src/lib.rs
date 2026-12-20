@@ -12,6 +12,7 @@ pub mod app;
 pub mod approver;
 pub mod asker;
 pub mod input;
+pub mod markdown;
 pub mod ui;
 pub mod wrap;
 

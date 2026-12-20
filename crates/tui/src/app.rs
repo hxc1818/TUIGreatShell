@@ -15,7 +15,11 @@ use great_core::{
 };
 use tokio::sync::{mpsc, oneshot};
 
-use crate::{input::Input, wrap::wrap};
+use crate::{
+    input::Input,
+    markdown::{self, StyleRun, StyledLine},
+    wrap::wrap,
+};
 
 /// Messages sent from the UI to the agent task.
 #[derive(Debug)]
@@ -77,7 +81,7 @@ pub struct Block {
 
 struct WrapCache {
     width: u16,
-    lines: Vec<String>,
+    lines: Vec<StyledLine>,
 }
 
 impl Block {
@@ -111,14 +115,23 @@ impl Block {
             None => true,
         };
         if stale {
-            self.cache = Some(WrapCache {
-                width,
-                lines: wrap(&self.text, width as usize),
-            });
+            let mut lines = Vec::new();
+            if self.kind == BlockKind::Assistant {
+                for spans in markdown::parse_lines(&self.text) {
+                    lines.extend(markdown::wrap_styled(&spans, width as usize));
+                }
+            } else {
+                lines.extend(
+                    wrap(&self.text, width as usize)
+                        .into_iter()
+                        .map(StyledLine::plain),
+                );
+            }
+            self.cache = Some(WrapCache { width, lines });
         }
     }
 
-    pub fn lines(&self) -> &[String] {
+    pub fn lines(&self) -> &[StyledLine] {
         match &self.cache {
             Some(cache) => &cache.lines,
             None => &[],
@@ -130,6 +143,7 @@ impl Block {
 pub struct VisibleLine<'a> {
     pub kind: BlockKind,
     pub text: &'a str,
+    pub runs: &'a [StyleRun],
     pub first: bool,
 }
 
@@ -282,7 +296,8 @@ impl Transcript {
                 if absolute >= start {
                     out.push(VisibleLine {
                         kind: block.kind,
-                        text: line.as_str(),
+                        text: line.text.as_str(),
+                        runs: line.runs.as_slice(),
                         first: line_index == 0,
                     });
                 }
@@ -296,6 +311,7 @@ impl Transcript {
                     out.push(VisibleLine {
                         kind: BlockKind::Separator,
                         text: "",
+                        runs: &[],
                         first: true,
                     });
                 }
@@ -311,6 +327,87 @@ impl Transcript {
 pub enum Focus {
     Input,
     Transcript,
+}
+
+/// State of the interactive model picker overlay.
+#[derive(Debug, Default)]
+pub struct ModelPicker {
+    pub filter: String,
+    pub selected: usize,
+    offset: usize,
+}
+
+impl ModelPicker {
+    fn new(selected: usize) -> Self {
+        Self {
+            filter: String::new(),
+            selected,
+            offset: 0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.selected = 0;
+        self.offset = 0;
+    }
+
+    /// Append a character to the filter and reset the selection.
+    pub fn filter_push(&mut self, ch: char) {
+        self.filter.push(ch);
+        self.reset();
+    }
+
+    /// Remove the last filter character and reset the selection.
+    pub fn filter_pop(&mut self) {
+        self.filter.pop();
+        self.reset();
+    }
+
+    /// Clear the filter and reset the selection.
+    pub fn filter_clear(&mut self) {
+        self.filter.clear();
+        self.reset();
+    }
+
+    /// Move the selection by one item, wrapping at the ends.
+    pub fn move_by(&mut self, delta: isize, count: usize) {
+        if count == 0 {
+            self.selected = 0;
+            return;
+        }
+        let current = self.selected.min(count - 1);
+        let next = if delta < 0 {
+            current.checked_sub(1).unwrap_or(count - 1)
+        } else if current + 1 >= count {
+            0
+        } else {
+            current + 1
+        };
+        self.selected = next;
+    }
+
+    /// Clamp the selection and scroll window for `count` items shown in
+    /// `height` rows, returning the visible index range.
+    pub fn window(&mut self, count: usize, height: usize) -> Range<usize> {
+        if count == 0 {
+            self.selected = 0;
+            self.offset = 0;
+            return 0..0;
+        }
+        let height = height.max(1);
+        if self.selected >= count {
+            self.selected = count - 1;
+        }
+        let max_offset = count.saturating_sub(height);
+        self.offset = self.offset.min(max_offset);
+        if self.selected < self.offset {
+            self.offset = self.selected;
+        }
+        if self.selected >= self.offset + height {
+            self.offset = self.selected + 1 - height;
+        }
+        self.offset..(self.offset + height).min(count)
+    }
 }
 
 /// An approval request waiting for a key press.
@@ -343,6 +440,7 @@ pub struct App {
     pub approval: Option<PendingApproval>,
     pub questions: VecDeque<PendingQuestion>,
     pub resume_candidates: Vec<PathBuf>,
+    pub picker: Option<ModelPicker>,
     pub todos: Vec<String>,
     pub task_hints: Vec<String>,
 }
@@ -374,6 +472,7 @@ impl App {
             approval: None,
             questions: VecDeque::new(),
             resume_candidates: Vec::new(),
+            picker: None,
             todos: Vec::new(),
             task_hints: Vec::new(),
         }
@@ -382,6 +481,104 @@ impl App {
     /// The question currently shown in the answer field, if any.
     pub fn pending_question(&self) -> Option<&PendingQuestion> {
         self.questions.front()
+    }
+
+    /// Whether an overlay currently owns the keyboard.
+    pub fn modal_active(&self) -> bool {
+        self.picker.is_some() || self.approval.is_some() || self.pending_question().is_some()
+    }
+
+    /// Open the model picker, or explain why it cannot open.
+    fn open_model_picker(&mut self) {
+        if self.models.is_empty() {
+            self.status = "no models configured".to_string();
+            return;
+        }
+        let current = self.models.iter().position(|model| model == &self.model);
+        let selected = current.unwrap_or(0);
+        self.picker = Some(ModelPicker::new(selected));
+        self.status = "select a model".to_string();
+    }
+
+    /// Models matching the open picker's filter, in display order.
+    pub fn filtered_models(&self) -> Vec<String> {
+        let needle = match &self.picker {
+            Some(picker) => picker.filter.to_lowercase(),
+            None => String::new(),
+        };
+        let mut matching = Vec::new();
+        for model in &self.models {
+            if model.to_lowercase().contains(&needle) {
+                matching.push(model.clone());
+            }
+        }
+        matching
+    }
+
+    fn picker_move(&mut self, delta: isize) {
+        let count = self.filtered_models().len();
+        if let Some(picker) = self.picker.as_mut() {
+            picker.move_by(delta, count);
+        }
+    }
+
+    fn picker_accept(&mut self, commands: &mpsc::Sender<UiCommand>) {
+        let Some(picker) = self.picker.as_ref() else {
+            return;
+        };
+        let index = picker.selected;
+        let models = self.filtered_models();
+        let Some(model) = models.get(index).cloned() else {
+            return;
+        };
+        match commands.try_send(UiCommand::SwitchModel(model.clone())) {
+            Ok(()) => {
+                self.status = format!("switching to {model}...");
+                self.picker = None;
+            }
+            Err(_) => self.status = "agent is not available".to_string(),
+        }
+    }
+
+    /// Keys while the model picker is open; the input buffer is untouched.
+    fn on_picker_key(&mut self, key: KeyEvent, commands: &mpsc::Sender<UiCommand>) {
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Esc => self.picker = None,
+            KeyCode::Char('o') if control => self.picker = None,
+            KeyCode::Char('q') if !control => {
+                let filter_empty = match &self.picker {
+                    Some(picker) => picker.filter.is_empty(),
+                    None => false,
+                };
+                if filter_empty {
+                    self.picker = None;
+                } else if let Some(picker) = self.picker.as_mut() {
+                    picker.filter_push('q');
+                }
+            }
+            KeyCode::Up => self.picker_move(-1),
+            KeyCode::Down => self.picker_move(1),
+            KeyCode::Char('p') if control => self.picker_move(-1),
+            KeyCode::Char('n') if control => self.picker_move(1),
+            KeyCode::Enter => self.picker_accept(commands),
+            KeyCode::Backspace => {
+                if let Some(picker) = self.picker.as_mut() {
+                    picker.filter_pop();
+                }
+            }
+            KeyCode::Char('u') if control => {
+                if let Some(picker) = self.picker.as_mut() {
+                    picker.filter_clear();
+                }
+            }
+            KeyCode::Char(ch) if !control && !key.modifiers.contains(KeyModifiers::ALT) => {
+                if let Some(picker) = self.picker.as_mut() {
+                    picker.filter_push(ch);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Handle one message from the agent task or the approver.
@@ -407,6 +604,7 @@ impl App {
                 self.status = "turn failed".to_string();
             }
             UiEvent::Approval { request, reply } => {
+                self.picker = None;
                 self.approval = Some(PendingApproval {
                     tool: request.tool,
                     arguments: pretty_arguments(&request.arguments),
@@ -415,6 +613,7 @@ impl App {
                 self.status = "waiting for approval".to_string();
             }
             UiEvent::Question { request, reply } => {
+                self.picker = None;
                 let first = self.questions.is_empty();
                 self.questions.push_back(PendingQuestion {
                     question: request.question,
@@ -528,7 +727,7 @@ impl App {
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => self.on_key(key, commands),
             Event::Paste(text) => {
-                if self.approval.is_none() {
+                if self.approval.is_none() && self.picker.is_none() {
                     let text = text.replace("\r\n", "\n").replace('\r', "\n");
                     self.input.insert_str(&text);
                     self.focus = Focus::Input;
@@ -567,6 +766,17 @@ impl App {
         // A pending question turns the input box into the answer field.
         if self.pending_question().is_some() {
             self.on_question_key(key);
+            return;
+        }
+
+        // The model picker owns the keyboard while it is open.
+        if self.picker.is_some() {
+            self.on_picker_key(key, commands);
+            return;
+        }
+
+        if control && matches!(key.code, KeyCode::Char('o')) {
+            self.open_model_picker();
             return;
         }
 
@@ -741,18 +951,13 @@ impl App {
             "" | "help" => {
                 self.transcript.push_block(
                     BlockKind::Separator,
-                    "commands: /model [id] · /resume [n] · /new · /help",
+                    "commands: /model [id] · /resume [n] · /new · /help · Ctrl+O model picker",
                 );
                 self.status = "slash commands".to_string();
             }
             "model" => {
                 if argument.is_empty() {
-                    let list = if self.models.is_empty() {
-                        "(no models configured)".to_string()
-                    } else {
-                        self.models.join(", ")
-                    };
-                    self.status = format!("models: {list}  ·  use /model <id>");
+                    self.open_model_picker();
                 } else if self.models.is_empty()
                     || self.models.iter().any(|model| model.as_str() == argument)
                 {
@@ -813,6 +1018,23 @@ impl App {
             other => self.status = format!("unknown command /{other}; try /help"),
         }
     }
+}
+
+/// Commands offered by the slash hint, in display order.
+pub const SLASH_COMMANDS: [&str; 4] = ["/model", "/resume", "/new", "/help"];
+
+/// Commands matching what was typed after the leading slash.
+pub fn slash_matches(input: &str) -> Vec<&'static str> {
+    let first = input.lines().next().unwrap_or("");
+    let Some(rest) = first.strip_prefix('/') else {
+        return Vec::new();
+    };
+    let name = rest.split_whitespace().next().unwrap_or("").to_lowercase();
+    SLASH_COMMANDS
+        .iter()
+        .copied()
+        .filter(|command| command.trim_start_matches('/').starts_with(name.as_str()))
+        .collect()
 }
 
 fn pretty_arguments(arguments: &serde_json::Value) -> String {
@@ -1002,5 +1224,143 @@ mod tests {
         app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &tx);
         assert_eq!(first.try_recv().expect("first"), Some("a".to_string()));
         assert_eq!(second.try_recv().expect("second"), Some("b".to_string()));
+    }
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn type_input(app: &mut App, text: &str) {
+        for ch in text.chars() {
+            app.input.insert_char(ch);
+        }
+    }
+
+    #[test]
+    fn model_picker_filters_case_insensitively() {
+        let mut app = App::new(
+            "test".to_string(),
+            "gpt-4o".to_string(),
+            "session-1.jsonl".to_string(),
+            vec![
+                "Qwen-72B".to_string(),
+                "gpt-4o".to_string(),
+                "claude-3".to_string(),
+            ],
+        );
+        let (tx, _rx) = mpsc::channel(1);
+        app.open_model_picker();
+        app.on_key(key(KeyCode::Char('Q')), &tx);
+        app.on_key(key(KeyCode::Char('W')), &tx);
+        assert_eq!(app.filtered_models(), vec!["Qwen-72B".to_string()]);
+        app.on_key(key(KeyCode::Backspace), &tx);
+        app.on_key(key(KeyCode::Backspace), &tx);
+        assert_eq!(app.filtered_models().len(), 3);
+    }
+
+    #[test]
+    fn model_picker_selection_wraps() {
+        let mut app = app();
+        let (tx, _rx) = mpsc::channel(1);
+        app.open_model_picker();
+        assert_eq!(app.picker.as_ref().map(|picker| picker.selected), Some(0));
+        app.on_key(key(KeyCode::Down), &tx);
+        assert_eq!(app.picker.as_ref().map(|picker| picker.selected), Some(1));
+        app.on_key(key(KeyCode::Down), &tx);
+        assert_eq!(app.picker.as_ref().map(|picker| picker.selected), Some(0));
+        app.on_key(key(KeyCode::Up), &tx);
+        assert_eq!(app.picker.as_ref().map(|picker| picker.selected), Some(1));
+    }
+
+    #[test]
+    fn model_picker_enter_switches_and_closes() {
+        let mut app = app();
+        let (tx, mut rx) = mpsc::channel(8);
+        app.open_model_picker();
+        app.on_key(key(KeyCode::Down), &tx);
+        app.on_key(key(KeyCode::Enter), &tx);
+        assert!(app.picker.is_none());
+        match rx.try_recv() {
+            Ok(UiCommand::SwitchModel(model)) => assert_eq!(model, "other"),
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn model_picker_keeps_the_input_buffer_untouched() {
+        let mut app = app();
+        let (tx, _rx) = mpsc::channel(1);
+        app.input.insert_str("draft message");
+        app.open_model_picker();
+        app.on_key(key(KeyCode::Char('x')), &tx);
+        app.on_key(key(KeyCode::Char('y')), &tx);
+        app.on_key(key(KeyCode::Esc), &tx);
+        assert!(app.picker.is_none());
+        assert_eq!(app.input.text(), "draft message");
+    }
+
+    #[test]
+    fn model_picker_does_not_open_without_models() {
+        let mut app = App::new(
+            "test".to_string(),
+            "model".to_string(),
+            "session-1.jsonl".to_string(),
+            Vec::new(),
+        );
+        let (tx, _rx) = mpsc::channel(1);
+        type_input(&mut app, "/model");
+        app.submit(&tx);
+        assert!(app.picker.is_none());
+        assert_eq!(app.status, "no models configured");
+    }
+
+    #[test]
+    fn model_slash_command_opens_the_picker() {
+        let mut app = app();
+        let (tx, _rx) = mpsc::channel(1);
+        type_input(&mut app, "/model");
+        app.submit(&tx);
+        assert!(app.picker.is_some());
+        assert_eq!(app.picker.as_ref().map(|picker| picker.selected), Some(0));
+    }
+
+    #[test]
+    fn ctrl_o_toggles_the_picker() {
+        let mut app = app();
+        let (tx, _rx) = mpsc::channel(1);
+        app.on_key(
+            KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL),
+            &tx,
+        );
+        assert!(app.picker.is_some());
+        app.on_key(
+            KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL),
+            &tx,
+        );
+        assert!(app.picker.is_none());
+        assert!(app.input.is_empty());
+    }
+
+    #[test]
+    fn picker_window_scrolls_to_the_selection() {
+        let mut picker = ModelPicker::new(0);
+        assert_eq!(picker.window(100, 10), 0..10);
+        picker.selected = 25;
+        assert_eq!(picker.window(100, 10), 16..26);
+        picker.selected = 3;
+        assert_eq!(picker.window(100, 10), 3..13);
+        picker.selected = 99;
+        assert_eq!(picker.window(100, 10), 90..100);
+    }
+
+    #[test]
+    fn slash_hint_lists_matching_commands() {
+        assert_eq!(
+            slash_matches("/"),
+            vec!["/model", "/resume", "/new", "/help"]
+        );
+        assert_eq!(slash_matches("/mo"), vec!["/model"]);
+        assert_eq!(slash_matches("/re 2"), vec!["/resume"]);
+        assert_eq!(slash_matches("hello"), Vec::<&str>::new());
     }
 }

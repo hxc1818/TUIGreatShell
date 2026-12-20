@@ -66,7 +66,7 @@ fn wrap_line(line: &str, width: usize, out: &mut Vec<String>) {
 }
 
 /// Split a line into runs of spaces and runs of non-spaces.
-fn tokenize(line: &str) -> Vec<&str> {
+pub(crate) fn tokenize(line: &str) -> Vec<&str> {
     let mut tokens = Vec::new();
     let mut start = 0usize;
     let mut previous: Option<bool> = None;
@@ -88,7 +88,7 @@ fn tokenize(line: &str) -> Vec<&str> {
     tokens
 }
 
-fn char_width(ch: char) -> usize {
+pub(crate) fn char_width(ch: char) -> usize {
     let mut buffer = [0u8; 4];
     let text: &str = ch.encode_utf8(&mut buffer);
     Span::raw(text).width()
