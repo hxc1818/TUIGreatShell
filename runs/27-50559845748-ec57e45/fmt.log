@@ -1,0 +1,11 @@
+Diff in /home/runner/work/TUIGreatShell/TUIGreatShell/crates/tui/src/lib.rs:25:
+ use anyhow::{Context, Result};
+ use crossterm::{
+     cursor::{Hide, Show},
+-    event::{self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture},
++    event::{
++        self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
++    },
+     execute,
+     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
+ };
