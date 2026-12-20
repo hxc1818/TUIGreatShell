@@ -1,0 +1,114 @@
+[1m[92m    Updating[0m crates.io index
+[1m[92m   Compiling[0m great-protocol v0.1.0 (/home/runner/work/TUIGreatShell/TUIGreatShell/crates/protocol)
+[1m[92m   Compiling[0m great-core v0.1.0 (/home/runner/work/TUIGreatShell/TUIGreatShell/crates/core)
+[1m[92m   Compiling[0m great-tui v0.1.0 (/home/runner/work/TUIGreatShell/TUIGreatShell/crates/tui)
+[1m[92m   Compiling[0m great-cli v0.1.0 (/home/runner/work/TUIGreatShell/TUIGreatShell/crates/cli)
+[1m[92m    Finished[0m `test` profile [unoptimized + debuginfo] target(s) in 5.87s
+[1m[92m     Running[0m unittests src/main.rs (target/debug/build/great-cli/83f02397e639ba03/out/great-83f02397e639ba03)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[92m     Running[0m unittests src/lib.rs (target/debug/build/great-core/ff231a969327c5fe/out/great_core-ff231a969327c5fe)
+
+running 21 tests
+test asker::tests::an_answer_is_trimmed ... ok
+test asker::tests::an_empty_line_is_no_answer ... ok
+test config::tests::parses_provider_config ... ok
+test context::tests::prunes_old_results_and_restores_in_place ... ok
+test context::tests::second_prune_skips_stubs_and_protected_results ... ok
+test orchestrator::board::tests::cursor_reads_only_new_messages ... ok
+test orchestrator::board::tests::parses_mentions ... ok
+test orchestrator::swarm::tests::registers_unique_names_and_parent_links ... ok
+test orchestrator::board::tests::mention_notification_respects_read_access ... ok
+test orchestrator::names::tests::allocates_unique_names ... ok
+test orchestrator::board::tests::write_requires_readwrite_access ... ok
+test provider::openai::tests::accumulates_tool_call_deltas ... ok
+test tools::askuser::tests::a_missing_question_is_an_error ... ok
+test tools::askuser::tests::empty_options_are_dropped ... ok
+test tools::askuser::tests::parses_the_question_and_options ... ok
+test orchestrator::task::tests::wake_event_is_sent_on_exit ... ok
+test tools::todolist::tests::add_update_and_render ... ok
+test tools::edit::tests::requires_a_unique_match ... ok
+test tools::todolist::tests::unknown_id_is_an_error ... ok
+test orchestrator::task::tests::captures_output_and_exit ... ok
+test orchestrator::task::tests::kill_stops_a_long_task ... ok
+
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.34s
+
+[1m[92m     Running[0m unittests src/lib.rs (target/debug/build/great-protocol/be8fe8fea40a1158/out/great_protocol-be8fe8fea40a1158)
+
+running 2 tests
+test tests::message_round_trips_json ... ok
+test tests::text_joins_parts ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[92m     Running[0m unittests src/lib.rs (target/debug/build/great-tui/ec7ecfdf461e6e48/out/great_tui-ec7ecfdf461e6e48)
+
+running 43 tests
+test app::tests::auto_command_is_sent ... ok
+test app::tests::ctrl_o_toggles_the_picker ... ok
+test app::tests::enter_answers_the_pending_question ... ok
+test app::tests::esc_skips_the_pending_question ... ok
+test app::tests::input_is_not_forwarded_while_a_question_is_pending ... ok
+test app::tests::model_picker_filters_case_insensitively ... ok
+test app::tests::model_picker_keeps_the_input_buffer_untouched ... ok
+test app::tests::model_picker_enter_switches_and_closes ... ok
+test app::tests::model_picker_does_not_open_without_models ... ok
+test app::tests::model_picker_selection_wraps ... ok
+test app::tests::new_session_command_is_sent ... ok
+test app::tests::model_slash_command_opens_the_picker ... ok
+test app::tests::model_switch_is_sent_to_the_agent_task ... ok
+test app::tests::picker_window_scrolls_to_the_selection ... ok
+test app::tests::queued_questions_are_answered_in_order ... ok
+test app::tests::slash_hint_lists_matching_commands ... ok
+test app::tests::submit_is_rejected_while_running ... ok
+test app::tests::submit_moves_input_into_the_transcript ... ok
+test app::tests::text_deltas_stream_into_one_block ... ok
+test app::tests::tool_results_feed_the_side_panel ... ok
+test input::tests::home_and_end_are_line_aware ... ok
+test input::tests::inserts_and_deletes ... ok
+test asker::tests::a_dropped_reply_means_no_answer ... ok
+test asker::tests::routes_the_question_to_the_ui_and_returns_the_answer ... ok
+test input::tests::prefix_stops_at_the_cursor ... ok
+test markdown::tests::an_unclosed_fence_keeps_streaming_as_code ... ok
+test input::tests::take_resets_the_buffer ... ok
+test input::tests::up_and_down_keep_the_column ... ok
+test markdown::tests::empty_text_is_one_empty_line ... ok
+test markdown::tests::horizontal_rules_expand_to_the_width ... ok
+test markdown::tests::wide_characters_wrap_by_display_width ... ok
+test markdown::tests::wrapped_lines_keep_styles_and_width ... ok
+test ui::tests::renders_a_bare_question_without_options ... ok
+test ui::tests::renders_the_question_with_numbered_options ... ok
+test wrap::tests::breaks_at_spaces ... ok
+test wrap::tests::empty_text_is_one_empty_line ... ok
+test wrap::tests::hard_breaks_long_words ... ok
+test wrap::tests::keeps_short_lines ... ok
+test wrap::tests::preserves_explicit_newlines ... ok
+test markdown::tests::inline_code_and_bold_split_into_spans ... ok
+test wrap::tests::wide_characters_count_double ... ok
+test markdown::tests::fences_style_code_and_label_the_language ... ok
+test markdown::tests::headings_quotes_rules_and_lists_are_recognized ... ok
+
+test result: ok. 43 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[92m   Doc-tests[0m great_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[92m   Doc-tests[0m great_protocol
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[92m   Doc-tests[0m great_tui
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
