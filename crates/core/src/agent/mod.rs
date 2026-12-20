@@ -1054,7 +1054,8 @@ impl Agent {
     }
 
     async fn run_tool(&mut self, name: &str, arguments: Value) -> ToolOutput {
-        if tools::needs_approval(name) && !self.always_allowed.contains(name) && !self.auto_approve {
+        if tools::needs_approval(name) && !self.always_allowed.contains(name) && !self.auto_approve
+        {
             let request = ApprovalRequest {
                 tool: name.to_string(),
                 arguments: arguments.clone(),

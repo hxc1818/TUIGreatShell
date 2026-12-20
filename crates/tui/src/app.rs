@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind};
 use great_core::{
     agent::{AgentEvent, FinishStatus},
     approval::{ApprovalDecision, ApprovalRequest},
@@ -745,6 +745,11 @@ impl App {
                     self.focus = Focus::Input;
                 }
             }
+            Event::Mouse(mouse) => match mouse.kind {
+                MouseEventKind::ScrollUp => self.transcript.page_up(),
+                MouseEventKind::ScrollDown => self.transcript.page_down(),
+                _ => {}
+            },
             Event::Resize(_, _) => {}
             _ => {}
         }

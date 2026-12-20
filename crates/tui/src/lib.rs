@@ -25,7 +25,7 @@ use std::{
 use anyhow::{Context, Result};
 use crossterm::{
     cursor::{Hide, Show},
-    event::{self, DisableBracketedPaste, EnableBracketedPaste},
+    event::{self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture},
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
@@ -168,7 +168,13 @@ async fn event_loop(
 /// Restore the terminal to its original state; safe to call more than once.
 fn restore_terminal() {
     let mut stdout = io::stdout();
-    let _ = execute!(stdout, DisableBracketedPaste, LeaveAlternateScreen, Show);
+    let _ = execute!(
+        stdout,
+        DisableBracketedPaste,
+        DisableMouseCapture,
+        LeaveAlternateScreen,
+        Show
+    );
     let _ = disable_raw_mode();
 }
 
@@ -189,8 +195,14 @@ impl TerminalGuard {
     fn enter() -> Result<Self> {
         enable_raw_mode().context("enabling raw mode")?;
         let mut stdout = io::stdout();
-        let entered = execute!(stdout, EnterAlternateScreen, EnableBracketedPaste, Hide)
-            .context("entering the alternate screen");
+        let entered = execute!(
+            stdout,
+            EnterAlternateScreen,
+            EnableBracketedPaste,
+            EnableMouseCapture,
+            Hide
+        )
+        .context("entering the alternate screen");
         if entered.is_err() {
             let _ = disable_raw_mode();
         }
