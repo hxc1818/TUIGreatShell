@@ -1030,6 +1030,7 @@ impl App {
                                     lines.join("\n")
                                 ),
                             );
+                            self.transcript.follow_tail();
                         }
                         Err(error) => self.status = format!("could not list sessions: {error}"),
                     }
