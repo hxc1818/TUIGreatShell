@@ -126,6 +126,71 @@ struct ToolCallAccumulator {
     arguments: String,
 }
 
+/// A model advertised by a provider's `/models` endpoint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteModel {
+    pub id: String,
+    pub context: Option<u64>,
+    pub max_output: Option<u64>,
+    pub supports_tools: bool,
+}
+
+impl OpenAiCompatClient {
+    /// List the models the provider serves.
+    ///
+    /// Understands the OpenCode shape (`limit`, `capabilities`) and tolerates
+    /// a plain OpenAI list where entries only carry an `id`.
+    pub async fn list_models(&self) -> Result<Vec<RemoteModel>> {
+        let url = format!("{}/models", self.base_url);
+        let mut builder = self.http.get(&url);
+        if let Some(key) = &self.api_key {
+            builder = builder.bearer_auth(key);
+        }
+        for (name, value) in &self.extra_headers {
+            builder = builder.header(name.as_str(), value.as_str());
+        }
+        let response = builder
+            .send()
+            .await
+            .with_context(|| format!("requesting {url}"))?;
+        let status = response.status();
+        let text = response.text().await.context("reading the model list")?;
+        if !status.is_success() {
+            bail!("provider returned {status} listing models: {text}");
+        }
+        let value: Value = serde_json::from_str(&text).context("parsing the model list")?;
+        Ok(parse_models(&value))
+    }
+}
+
+/// Extract models from a `/models` response body.
+pub fn parse_models(value: &Value) -> Vec<RemoteModel> {
+    let Some(entries) = value.get("data").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let id = entry.get("id").and_then(Value::as_str)?.trim();
+            if id.is_empty() {
+                return None;
+            }
+            let context = entry.pointer("/limit/context").and_then(Value::as_u64);
+            let max_output = entry.pointer("/limit/output").and_then(Value::as_u64);
+            let supports_tools = entry
+                .pointer("/capabilities/tools/supported")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            Some(RemoteModel {
+                id: id.to_string(),
+                context,
+                max_output,
+                supports_tools,
+            })
+        })
+        .collect()
+}
+
 fn handle_chunk<F>(
     value: &Value,
     turn: &mut AssistantTurn,
@@ -340,5 +405,45 @@ mod tests {
         assert_eq!(calls[0].name, "read");
         assert_eq!(calls[0].arguments, "{\"path\":\"src/lib.rs\"}");
         assert_eq!(events.len(), 2);
+    }
+
+    #[test]
+    fn parses_the_opencode_model_shape() {
+        let value = json!({
+            "data": [{
+                "id": "big-pickle",
+                "limit": { "context": 200000, "output": 32000 },
+                "capabilities": { "tools": { "supported": true } }
+            }]
+        });
+        assert_eq!(
+            parse_models(&value),
+            vec![RemoteModel {
+                id: "big-pickle".to_string(),
+                context: Some(200_000),
+                max_output: Some(32_000),
+                supports_tools: true,
+            }]
+        );
+    }
+
+    #[test]
+    fn tolerates_the_plain_openai_model_shape() {
+        let value = json!({ "data": [{ "id": "gpt-4o" }, { "id": "o3" }] });
+        let models = parse_models(&value);
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].id, "gpt-4o");
+        assert_eq!(models[0].context, None);
+        assert_eq!(models[0].max_output, None);
+        assert!(models[0].supports_tools);
+    }
+
+    #[test]
+    fn model_list_skips_entries_without_an_id() {
+        let value = json!({ "data": [{ "object": "model" }, { "id": "a" }] });
+        let models = parse_models(&value);
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "a");
+        assert!(parse_models(&json!({ "object": "list" })).is_empty());
     }
 }

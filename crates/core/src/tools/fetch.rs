@@ -35,17 +35,14 @@ pub async fn run(args: Value, ctx: &ToolContext) -> ToolOutput {
     }
 }
 
-async fn run_inner(args: &Value, _ctx: &ToolContext) -> Result<String> {
+async fn run_inner(args: &Value, ctx: &ToolContext) -> Result<String> {
     let url = str_arg(args, "url")?;
     let target = format!("{READER_BASE}{url}");
     let client = reqwest::Client::builder()
         .build()
         .context("building HTTP client")?;
     let mut request = client.get(&target);
-    if let Some(key) = std::env::var("JINA_API_KEY")
-        .ok()
-        .filter(|key| !key.is_empty())
-    {
+    if let Some(key) = ctx.jina_key() {
         request = request.bearer_auth(key);
     }
     let response = request

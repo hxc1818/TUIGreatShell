@@ -1,7 +1,7 @@
 //! Application state for the GreatShell TUI.
 
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     ops::Range,
     path::{Path, PathBuf},
 };
@@ -18,8 +18,12 @@ use tokio::sync::{mpsc, oneshot};
 use crate::{
     input::Input,
     markdown::{self, StyleRun, StyledLine},
+    preset::PresetKind,
     wrap::wrap,
 };
+
+/// Mouse wheel lines scrolled per notch.
+const SCROLL_LINES_PER_NOTCH: isize = 3;
 
 /// Messages sent from the UI to the agent task.
 #[derive(Debug)]
@@ -27,6 +31,7 @@ pub enum UiCommand {
     Submit(String),
     SwitchModel(String),
     SetAutoApprove(bool),
+    AddPreset { kind: PresetKind, args: Vec<String> },
     Resume(PathBuf),
     NewSession,
     Quit,
@@ -53,6 +58,11 @@ pub enum UiEvent {
     ModelChanged(String),
     SessionChanged(String),
     AutoApprove(bool),
+    PresetAdded {
+        provider: String,
+        models: Vec<String>,
+        switched_to: Option<String>,
+    },
     Status(String),
 }
 
@@ -265,6 +275,41 @@ impl Transcript {
         }
     }
 
+    /// Scroll by `delta` lines (positive = down), clamping to the content.
+    ///
+    /// Scrolling up pauses follow-tail; scrolling down at the tail resumes it.
+    pub fn scroll_lines(&mut self, delta: isize) {
+        if delta == 0 || self.total == 0 {
+            return;
+        }
+        if delta > 0 && self.follow {
+            return;
+        }
+        let current = if self.follow {
+            self.total.saturating_sub(self.view_height)
+        } else {
+            self.scroll_top
+                .unwrap_or(0)
+                .min(self.total.saturating_sub(1))
+        };
+        let next = if delta < 0 {
+            current.saturating_sub(delta.unsigned_abs())
+        } else {
+            current
+                .saturating_add(delta as usize)
+                .min(self.total.saturating_sub(1))
+        };
+        if delta > 0 && next + self.view_height >= self.total {
+            self.follow = true;
+            self.scroll_top = None;
+            self.last_start = self.total.saturating_sub(self.view_height);
+        } else {
+            self.follow = false;
+            self.scroll_top = Some(next);
+            self.last_start = next;
+        }
+    }
+
     pub fn scroll_home(&mut self) {
         self.follow = false;
         self.scroll_top = Some(0);
@@ -446,6 +491,8 @@ pub struct App {
     pub picker: Option<ModelPicker>,
     pub todos: Vec<String>,
     pub task_hints: Vec<String>,
+    /// Last model list discovered per provider by `/preset`.
+    pub discovered_models: BTreeMap<String, Vec<String>>,
 }
 
 impl App {
@@ -479,6 +526,7 @@ impl App {
             picker: None,
             todos: Vec::new(),
             task_hints: Vec::new(),
+            discovered_models: BTreeMap::new(),
         }
     }
 
@@ -654,6 +702,34 @@ impl App {
                     "auto-approve OFF".to_string()
                 };
             }
+            UiEvent::PresetAdded {
+                provider,
+                models,
+                switched_to,
+            } => {
+                if !models.is_empty() {
+                    self.models = models.clone();
+                }
+                self.discovered_models.insert(provider.clone(), models);
+                match switched_to {
+                    Some(model) => {
+                        self.provider = provider.clone();
+                        self.model = model.clone();
+                        self.status = format!("preset {provider}: switched to {model}");
+                        self.transcript.push_block(
+                            BlockKind::Separator,
+                            format!("preset {provider} added · model {model}"),
+                        );
+                    }
+                    None => {
+                        self.status = format!("preset {provider} saved (no models found)");
+                        self.transcript.push_block(
+                            BlockKind::Separator,
+                            format!("preset {provider} saved; no models were discovered"),
+                        );
+                    }
+                }
+            }
             UiEvent::Status(text) => self.status = text,
         }
     }
@@ -746,8 +822,8 @@ impl App {
                 }
             }
             Event::Mouse(mouse) => match mouse.kind {
-                MouseEventKind::ScrollUp => self.transcript.page_up(),
-                MouseEventKind::ScrollDown => self.transcript.page_down(),
+                MouseEventKind::ScrollUp => self.transcript.scroll_lines(-SCROLL_LINES_PER_NOTCH),
+                MouseEventKind::ScrollDown => self.transcript.scroll_lines(SCROLL_LINES_PER_NOTCH),
                 _ => {}
             },
             Event::Resize(_, _) => {}
@@ -990,7 +1066,7 @@ impl App {
             "" | "help" => {
                 self.transcript.push_block(
                     BlockKind::Separator,
-                    "commands: /model [id] · /resume [n] · /new · /help · Ctrl+O model picker",
+                    "commands: /model [id] · /preset · /resume [n] · /new · /auto [on|off] · /help · Ctrl+O model picker",
                 );
                 self.status = "slash commands".to_string();
             }
@@ -1067,13 +1143,35 @@ impl App {
                 };
                 self.set_auto_approve(enabled, commands);
             }
+            "preset" => {
+                let words: Vec<String> = argument.split_whitespace().map(str::to_string).collect();
+                if words.is_empty() {
+                    self.transcript.push_block(
+                        BlockKind::Separator,
+                        "provider presets:\n  /preset opencode <api_key>\n  /preset jina <api_key>\n  /preset custom <name> <base_url> [api_key]",
+                    );
+                    self.transcript.follow_tail();
+                    self.status = "provider presets".to_string();
+                    return;
+                }
+                let kind_word = &words[0];
+                let Some(kind) = PresetKind::parse(kind_word) else {
+                    self.status = format!("unknown preset `{kind_word}`; use /preset");
+                    return;
+                };
+                let args = words[1..].to_vec();
+                match commands.try_send(UiCommand::AddPreset { kind, args }) {
+                    Ok(()) => self.status = format!("adding the {} preset...", kind.name()),
+                    Err(_) => self.status = "agent is not available".to_string(),
+                }
+            }
             other => self.status = format!("unknown command /{other}; try /help"),
         }
     }
 }
 
 /// Commands offered by the slash hint, in display order.
-pub const SLASH_COMMANDS: [&str; 4] = ["/model", "/resume", "/new", "/help"];
+pub const SLASH_COMMANDS: [&str; 5] = ["/model", "/resume", "/new", "/preset", "/help"];
 
 /// Commands matching what was typed after the leading slash.
 pub fn slash_matches(input: &str) -> Vec<&'static str> {
@@ -1420,10 +1518,67 @@ mod tests {
     fn slash_hint_lists_matching_commands() {
         assert_eq!(
             slash_matches("/"),
-            vec!["/model", "/resume", "/new", "/help"]
+            vec!["/model", "/resume", "/new", "/preset", "/help"]
         );
         assert_eq!(slash_matches("/mo"), vec!["/model"]);
         assert_eq!(slash_matches("/re 2"), vec!["/resume"]);
+        assert_eq!(slash_matches("/pre"), vec!["/preset"]);
         assert_eq!(slash_matches("hello"), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn preset_command_is_sent_to_the_agent_task() {
+        let mut app = app();
+        let (tx, mut rx) = mpsc::channel(8);
+        type_input(&mut app, "/preset opencode sk-1");
+        app.submit(&tx);
+        match rx.try_recv() {
+            Ok(UiCommand::AddPreset { kind, args }) => {
+                assert_eq!(kind, PresetKind::Opencode);
+                assert_eq!(args, vec!["sk-1".to_string()]);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn preset_without_arguments_lists_the_menu() {
+        let mut app = app();
+        let (tx, mut rx) = mpsc::channel(8);
+        type_input(&mut app, "/preset");
+        app.submit(&tx);
+        assert!(rx.try_recv().is_err());
+        app.transcript.ensure_wrapped(80);
+        let visible = app.transcript.visible(0, usize::MAX);
+        assert!(visible
+            .iter()
+            .any(|line| line.text.contains("/preset custom")));
+    }
+
+    #[test]
+    fn scrolling_a_notch_moves_three_lines_and_pauses_follow() {
+        let mut transcript = Transcript::new();
+        for index in 0..20 {
+            transcript.push_block(BlockKind::User, format!("line {index}"));
+        }
+        transcript.ensure_wrapped(40);
+        // 20 one-line blocks plus 19 separators.
+        assert_eq!(transcript.total_lines(), 39);
+        assert_eq!(transcript.visible_range(10).start, 29);
+
+        transcript.scroll_lines(-SCROLL_LINES_PER_NOTCH);
+        assert!(!transcript.is_following());
+        assert_eq!(transcript.visible_range(10).start, 26);
+
+        transcript.scroll_lines(SCROLL_LINES_PER_NOTCH);
+        assert!(transcript.is_following());
+        assert_eq!(transcript.visible_range(10).start, 29);
+
+        // Scrolling down while following the tail does nothing.
+        transcript.scroll_lines(SCROLL_LINES_PER_NOTCH);
+        assert!(transcript.is_following());
+
+        transcript.scroll_lines(-100);
+        assert_eq!(transcript.visible_range(10).start, 0);
     }
 }

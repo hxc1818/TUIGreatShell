@@ -1,9 +1,9 @@
 //! Lightweight markdown styling for assistant transcript text.
 //!
 //! This is deliberately small and dependency-free. It recognizes fenced code
-//! blocks, headings, blockquotes, horizontal rules, bullet and numbered list
-//! markers, inline code and bold spans. Incomplete markup is kept as plain
-//! text, so partially streamed output always renders sensibly.
+//! blocks, pipe tables, headings, blockquotes, horizontal rules, bullet and
+//! numbered list markers, inline code and bold spans. Incomplete markup is kept
+//! as plain text, so partially streamed output always renders sensibly.
 
 use ratatui::text::Span;
 
@@ -21,6 +21,8 @@ pub enum MdStyle {
     Marker,
     Fence,
     CodeBlock,
+    /// Borders, padding and rules of a rendered table.
+    Table,
 }
 
 /// A piece of one logical line with a single style.
@@ -107,9 +109,12 @@ impl StyledLine {
 /// Fence state carries across lines; an unclosed fence styles the rest of the
 /// text as code, which is what streaming output should look like.
 pub fn parse_lines(text: &str) -> Vec<Vec<MdSpan>> {
+    let raw_lines: Vec<&str> = text.split('\n').collect();
     let mut lines = Vec::new();
     let mut in_fence = false;
-    for raw in text.split('\n') {
+    let mut index = 0usize;
+    while index < raw_lines.len() {
+        let raw = raw_lines[index];
         let trimmed = raw.trim_start();
         if trimmed.starts_with("```") {
             if in_fence {
@@ -125,13 +130,23 @@ pub fn parse_lines(text: &str) -> Vec<Vec<MdSpan>> {
                 };
                 lines.push(vec![MdSpan::new(label, MdStyle::Fence)]);
             }
+            index += 1;
             continue;
         }
         if in_fence {
             lines.push(vec![MdSpan::new(raw, MdStyle::CodeBlock)]);
-        } else {
-            lines.push(styled_line(raw));
+            index += 1;
+            continue;
         }
+        if trimmed.starts_with('|') {
+            if let Some((table_lines, consumed)) = parse_table(&raw_lines[index..]) {
+                lines.extend(table_lines);
+                index += consumed;
+                continue;
+            }
+        }
+        lines.push(styled_line(raw));
+        index += 1;
     }
     lines
 }
@@ -168,6 +183,197 @@ fn styled_line(line: &str) -> Vec<MdSpan> {
     }
 
     inline(line, MdStyle::Plain)
+}
+
+/// Column alignment from a table separator cell (`:--`, `:-:`, `--:`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+impl Align {
+    fn from_separator(cell: &str) -> Self {
+        let cell = cell.trim();
+        match (cell.starts_with(':'), cell.ends_with(':')) {
+            (true, true) => Align::Center,
+            (false, true) => Align::Right,
+            _ => Align::Left,
+        }
+    }
+}
+
+/// One rendered table cell: inline spans plus their display width.
+struct TableCell {
+    spans: Vec<MdSpan>,
+    width: usize,
+}
+
+fn table_cell(text: &str, base: MdStyle) -> TableCell {
+    let spans = inline(text, base);
+    let width = spans
+        .iter()
+        .map(|span| Span::raw(span.text.as_str()).width())
+        .sum();
+    TableCell { spans, width }
+}
+
+/// Try to read a pipe table starting at the first line.
+///
+/// Returns the rendered lines and how many source lines were consumed. The
+/// separator row is required, so a lone `| header |` stays plain text while a
+/// partially streamed table (header and separator, no body yet) already
+/// renders.
+fn parse_table(lines: &[&str]) -> Option<(Vec<Vec<MdSpan>>, usize)> {
+    let header_line = lines.first()?.trim_start();
+    if !header_line.starts_with('|') {
+        return None;
+    }
+    let separator_line = lines.get(1)?.trim_start();
+    if !separator_line.starts_with('|') {
+        return None;
+    }
+    let header = split_cells(header_line);
+    let separator = split_cells(separator_line);
+    if header.is_empty() || separator.is_empty() {
+        return None;
+    }
+    if !separator.iter().all(|cell| is_separator_cell(cell)) {
+        return None;
+    }
+    let aligns: Vec<Align> = separator
+        .iter()
+        .map(|cell| Align::from_separator(cell))
+        .collect();
+
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut consumed = 2usize;
+    for line in &lines[2..] {
+        let trimmed = line.trim_start();
+        if !trimmed.starts_with('|') {
+            break;
+        }
+        rows.push(split_cells(trimmed));
+        consumed += 1;
+    }
+    Some((render_table(&header, &aligns, &rows), consumed))
+}
+
+/// Split one pipe row into trimmed cells, honoring `\|` escapes.
+fn split_cells(line: &str) -> Vec<String> {
+    let trimmed = line.trim();
+    let body = trimmed.strip_prefix('|').unwrap_or(trimmed);
+    let body = if body.ends_with('|') && !body.ends_with("\\|") {
+        &body[..body.len() - 1]
+    } else {
+        body
+    };
+    let mut cells = Vec::new();
+    let mut current = String::new();
+    let mut chars = body.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' if chars.peek() == Some(&'|') => {
+                chars.next();
+                current.push('|');
+            }
+            '|' => {
+                cells.push(current.trim().to_string());
+                current.clear();
+            }
+            _ => current.push(ch),
+        }
+    }
+    cells.push(current.trim().to_string());
+    cells
+}
+
+fn is_separator_cell(cell: &str) -> bool {
+    let cell = cell.trim();
+    let inner = cell.strip_prefix(':').unwrap_or(cell);
+    let inner = inner.strip_suffix(':').unwrap_or(inner);
+    !inner.is_empty() && inner.chars().all(|ch| ch == '-')
+}
+
+fn render_table(header: &[String], aligns: &[Align], rows: &[Vec<String>]) -> Vec<Vec<MdSpan>> {
+    let columns = header
+        .len()
+        .max(aligns.len())
+        .max(rows.iter().map(Vec::len).max().unwrap_or(0));
+    if columns == 0 {
+        return Vec::new();
+    }
+    let header_cells: Vec<TableCell> = header
+        .iter()
+        .map(|cell| table_cell(cell, MdStyle::Bold))
+        .collect();
+    let body_cells: Vec<Vec<TableCell>> = rows
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|cell| table_cell(cell, MdStyle::Plain))
+                .collect()
+        })
+        .collect();
+
+    let mut widths = vec![0usize; columns];
+    for (index, cell) in header_cells.iter().enumerate() {
+        widths[index] = widths[index].max(cell.width);
+    }
+    for row in &body_cells {
+        for (index, cell) in row.iter().enumerate() {
+            widths[index] = widths[index].max(cell.width);
+        }
+    }
+
+    let mut out = Vec::with_capacity(body_cells.len() + 2);
+    out.push(render_table_row(&header_cells, &widths, aligns));
+    out.push(vec![MdSpan::new(table_rule(&widths), MdStyle::Table)]);
+    for row in &body_cells {
+        out.push(render_table_row(row, &widths, aligns));
+    }
+    out
+}
+
+fn render_table_row(cells: &[TableCell], widths: &[usize], aligns: &[Align]) -> Vec<MdSpan> {
+    let mut spans = Vec::new();
+    spans.push(MdSpan::new("│", MdStyle::Table));
+    for (index, &width) in widths.iter().enumerate() {
+        let cell = cells.get(index);
+        let cell_width = cell.map(|cell| cell.width).unwrap_or(0);
+        let pad = width.saturating_sub(cell_width);
+        let (left, right) = match aligns.get(index).copied().unwrap_or(Align::Left) {
+            Align::Left => (0, pad),
+            Align::Center => (pad / 2, pad - pad / 2),
+            Align::Right => (pad, 0),
+        };
+        spans.push(MdSpan::new(" ", MdStyle::Table));
+        if left > 0 {
+            spans.push(MdSpan::new(" ".repeat(left), MdStyle::Table));
+        }
+        if let Some(cell) = cell {
+            spans.extend(cell.spans.iter().cloned());
+        }
+        if right > 0 {
+            spans.push(MdSpan::new(" ".repeat(right), MdStyle::Table));
+        }
+        spans.push(MdSpan::new(" ", MdStyle::Table));
+        spans.push(MdSpan::new("│", MdStyle::Table));
+    }
+    spans
+}
+
+fn table_rule(widths: &[usize]) -> String {
+    let mut text = String::from("├");
+    for (index, width) in widths.iter().enumerate() {
+        if index > 0 {
+            text.push('┼');
+        }
+        text.push_str(&"─".repeat(width + 2));
+    }
+    text.push('┤');
+    text
 }
 
 fn indent_spans(indent: &str) -> Vec<MdSpan> {
@@ -283,6 +489,11 @@ pub fn wrap_styled(spans: &[MdSpan], width: usize) -> Vec<StyledLine> {
         }];
     }
 
+    // Table rows are already laid out: never wrap them, just clip to width.
+    if spans.iter().any(|span| span.style == MdStyle::Table) {
+        return vec![clip_line(spans, width)];
+    }
+
     let mut lines = Vec::new();
     let mut current = StyledLine::default();
     let mut current_width = 0usize;
@@ -333,6 +544,24 @@ pub fn wrap_styled(spans: &[MdSpan], width: usize) -> Vec<StyledLine> {
     last.trim_end();
     lines.push(last);
     lines
+}
+
+/// One unwrapped line clipped to `width` display cells on char boundaries.
+fn clip_line(spans: &[MdSpan], width: usize) -> StyledLine {
+    let mut line = StyledLine::default();
+    let mut used = 0usize;
+    'outer: for span in spans {
+        for ch in span.text.chars() {
+            let ch_width = char_width(ch);
+            if used + ch_width > width {
+                break 'outer;
+            }
+            let mut buffer = [0u8; 4];
+            line.push_text(ch.encode_utf8(&mut buffer), span.style);
+            used += ch_width;
+        }
+    }
+    line
 }
 
 #[cfg(test)]
@@ -420,5 +649,75 @@ mod tests {
         let lines = wrap_styled(&[], 10);
         assert_eq!(lines.len(), 1);
         assert!(lines[0].text.is_empty());
+    }
+
+    fn line_text(spans: &[MdSpan]) -> String {
+        spans.iter().map(|span| span.text.as_str()).collect()
+    }
+
+    #[test]
+    fn tables_align_cells_and_style_the_header() {
+        let lines = parse_lines("| Name | Age |\n| --- | --- |\n| Ann | 30 |");
+        assert_eq!(lines.len(), 3);
+        assert_eq!(line_text(&lines[0]), "│ Name │ Age │");
+        assert_eq!(line_text(&lines[1]), "├──────┼─────┤");
+        assert_eq!(line_text(&lines[2]), "│ Ann  │ 30  │");
+        assert!(lines[0].iter().any(|span| span.style == MdStyle::Bold));
+        assert!(lines[1].iter().all(|span| span.style == MdStyle::Table));
+    }
+
+    #[test]
+    fn tables_respect_alignment_markers() {
+        let lines = parse_lines("| left | mid | right |\n| :--- | :---: | ---: |\n| x | y | z |");
+        assert_eq!(line_text(&lines[2]), "│ x    │  y  │     z │");
+    }
+
+    #[test]
+    fn ragged_rows_are_padded_with_empty_cells() {
+        let lines = parse_lines("| a | b | c |\n|---|---|---|\n| 1 |");
+        assert_eq!(line_text(&lines[2]), "│ 1 │   │   │");
+    }
+
+    #[test]
+    fn cjk_cells_count_display_width() {
+        let lines = parse_lines("| 名 | 值 |\n| --- | --- |\n| 你好 | 1 |");
+        assert_eq!(line_text(&lines[0]), "│ 名   │ 值 │");
+        assert_eq!(line_text(&lines[2]), "│ 你好 │ 1  │");
+        let widths: Vec<usize> = lines
+            .iter()
+            .map(|line| Span::raw(line_text(line)).width())
+            .collect();
+        assert!(widths.windows(2).all(|pair| pair[0] == pair[1]));
+    }
+
+    #[test]
+    fn pipe_lines_without_a_separator_stay_plain_text() {
+        let lines = parse_lines("| a | b |\n| c | d |");
+        assert_eq!(lines.len(), 2);
+        assert!(lines
+            .iter()
+            .flatten()
+            .all(|span| span.style == MdStyle::Plain));
+        assert_eq!(line_text(&lines[0]), "| a | b |");
+    }
+
+    #[test]
+    fn a_streaming_table_renders_the_header_before_body_rows() {
+        let lines = parse_lines("| a | b |\n| --- | --- |");
+        assert_eq!(lines.len(), 2);
+        assert_eq!(line_text(&lines[0]), "│ a │ b │");
+        assert_eq!(line_text(&lines[1]), "├───┼───┤");
+    }
+
+    #[test]
+    fn table_lines_are_clipped_not_wrapped() {
+        let lines = parse_lines("| abc | def |\n|---|---|\n| 123 | 456 |");
+        let wrapped = wrap_styled(&lines[0], 6);
+        assert_eq!(wrapped.len(), 1);
+        assert!(Span::raw(wrapped[0].text.as_str()).width() <= 6);
+        assert!(wrapped[0]
+            .runs
+            .iter()
+            .all(|run| run.end <= wrapped[0].text.len()));
     }
 }

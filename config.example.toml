@@ -28,4 +28,8 @@ extra_headers = { "x-opencode-session" = "greatshell-session" }
 # base_url = "http://127.0.0.1:8787/v1"
 # api_key = "unused"
 
-# The websearch tool reads JINA_API_KEY from the environment.
+# The fetch and websearch tools use this Jina API key.
+# `env:VAR` references are resolved when the config is loaded; the tools also
+# fall back to the JINA_API_KEY environment variable.
+[tools]
+jina_api_key = "env:JINA_API_KEY"

@@ -35,10 +35,11 @@ pub async fn run(args: Value, ctx: &ToolContext) -> ToolOutput {
     }
 }
 
-async fn run_inner(args: &Value, _ctx: &ToolContext) -> Result<String> {
+async fn run_inner(args: &Value, ctx: &ToolContext) -> Result<String> {
     let query = str_arg(args, "query")?;
-    let key = std::env::var("JINA_API_KEY")
-        .context("JINA_API_KEY is not set; export your Jina API key to use websearch")?;
+    let key = ctx.jina_key().context(
+        "no Jina API key; set [tools] jina_api_key in the config or export JINA_API_KEY",
+    )?;
     let client = reqwest::Client::builder()
         .build()
         .context("building HTTP client")?;

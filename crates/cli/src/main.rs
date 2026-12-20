@@ -89,6 +89,7 @@ struct AgentSetup {
     client: OpenAiCompatClient,
     session: Option<SessionLog>,
     history: Vec<Message>,
+    config: Config,
 }
 
 fn prepare_agent(
@@ -147,6 +148,7 @@ fn prepare_agent(
         client,
         session,
         history,
+        config,
     })
 }
 
@@ -164,6 +166,7 @@ async fn run_once(config_path: Option<&Path>, args: RunArgs) -> Result<()> {
         client,
         session,
         history,
+        config,
         ..
     } = prepare_agent(
         config_path,
@@ -190,7 +193,8 @@ async fn run_once(config_path: Option<&Path>, args: RunArgs) -> Result<()> {
         context_tokens,
     };
     let tool_context =
-        ToolContext::new(std::env::current_dir().context("getting the current directory")?);
+        ToolContext::new(std::env::current_dir().context("getting the current directory")?)
+            .with_jina_key(config.tools.resolved_jina_api_key());
     let mut agent = Agent::new(client, options, tool_context, session, history);
     let swarm = Arc::new(Swarm::new(2));
     agent.attach(swarm);
@@ -247,6 +251,7 @@ async fn run_tui(config_path: Option<&Path>, args: TuiArgs) -> Result<()> {
         client,
         session,
         history,
+        config,
     } = prepare_agent(
         config_path,
         args.provider,
@@ -266,6 +271,7 @@ async fn run_tui(config_path: Option<&Path>, args: TuiArgs) -> Result<()> {
         context_tokens,
         session,
         history,
+        config,
     })
     .await
 }

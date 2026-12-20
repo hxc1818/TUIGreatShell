@@ -195,6 +195,22 @@ impl Agent {
         self.options.model = model.into();
     }
 
+    /// Switch to another provider client and model.
+    pub fn set_provider(&mut self, client: OpenAiCompatClient, model: String) {
+        self.client = client;
+        self.options.model = model;
+    }
+
+    /// Update the context window used for compaction decisions.
+    pub fn set_context_tokens(&mut self, tokens: Option<u64>) {
+        self.options.context_tokens = tokens;
+    }
+
+    /// Update the Jina API key used by the fetch and websearch tools.
+    pub fn set_jina_key(&mut self, key: Option<String>) {
+        self.tool_context.jina_api_key = key.filter(|key| !key.is_empty());
+    }
+
     /// The model currently in use.
     pub fn model(&self) -> &str {
         &self.options.model

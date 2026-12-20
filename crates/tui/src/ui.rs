@@ -146,6 +146,7 @@ fn md_style(base: Style, markdown: MdStyle) -> Style {
         MdStyle::Marker => base.fg(Color::Cyan),
         MdStyle::Fence => base.fg(Color::DarkGray).add_modifier(Modifier::ITALIC),
         MdStyle::CodeBlock => base.fg(Color::Green),
+        MdStyle::Table => base.fg(Color::Gray),
     }
 }
 

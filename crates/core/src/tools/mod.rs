@@ -25,11 +25,34 @@ use serde_json::Value;
 #[derive(Debug, Clone)]
 pub struct ToolContext {
     pub cwd: PathBuf,
+    /// Jina API key from the config, used by `fetch` and `websearch`.
+    pub jina_api_key: Option<String>,
 }
 
 impl ToolContext {
     pub fn new(cwd: impl Into<PathBuf>) -> Self {
-        Self { cwd: cwd.into() }
+        Self {
+            cwd: cwd.into(),
+            jina_api_key: None,
+        }
+    }
+
+    /// Attach a Jina API key.
+    pub fn with_jina_key(mut self, key: Option<String>) -> Self {
+        self.jina_api_key = key.filter(|key| !key.is_empty());
+        self
+    }
+
+    /// The configured Jina key, falling back to the `JINA_API_KEY` env var.
+    pub fn jina_key(&self) -> Option<String> {
+        self.jina_api_key
+            .clone()
+            .filter(|key| !key.is_empty())
+            .or_else(|| {
+                std::env::var("JINA_API_KEY")
+                    .ok()
+                    .filter(|key| !key.is_empty())
+            })
     }
 
     /// Resolve a path relative to the working directory.

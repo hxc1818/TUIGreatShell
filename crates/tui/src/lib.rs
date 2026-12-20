@@ -13,6 +13,7 @@ pub mod approver;
 pub mod asker;
 pub mod input;
 pub mod markdown;
+pub mod preset;
 pub mod ui;
 pub mod wrap;
 
@@ -35,6 +36,7 @@ use great_core::{
     agent::{Agent, AgentOptions, DEFAULT_MAX_STEPS},
     approval::Approver,
     asker::Asker,
+    config::Config,
     orchestrator::swarm::Swarm,
     provider::openai::OpenAiCompatClient,
     session::SessionLog,
@@ -60,6 +62,8 @@ pub struct TuiOptions {
     pub context_tokens: Option<u64>,
     pub session: Option<SessionLog>,
     pub history: Vec<Message>,
+    /// Loaded configuration, handed to `/preset` for updates and saving.
+    pub config: Config,
 }
 
 /// Run the interactive TUI until the user quits.
@@ -73,6 +77,7 @@ pub async fn run(options: TuiOptions) -> Result<()> {
         context_tokens,
         session,
         history,
+        config,
     } = options;
 
     let (command_tx, command_rx) = mpsc::channel::<UiCommand>(8);
@@ -88,12 +93,13 @@ pub async fn run(options: TuiOptions) -> Result<()> {
         context_tokens,
     };
     let tool_context =
-        ToolContext::new(std::env::current_dir().context("getting the current directory")?);
+        ToolContext::new(std::env::current_dir().context("getting the current directory")?)
+            .with_jina_key(config.tools.resolved_jina_api_key());
     let mut agent = Agent::new(client, agent_options, tool_context, session, history);
     let swarm = Arc::new(Swarm::new(2));
     agent.attach(swarm);
 
-    let agent_task = tokio::spawn(agent::run_agent(agent, command_rx, event_tx));
+    let agent_task = tokio::spawn(agent::run_agent(agent, config, command_rx, event_tx));
 
     let mut app = App::new(provider, model, session_label, models);
 
