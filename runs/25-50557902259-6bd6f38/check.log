@@ -1,0 +1,5 @@
+[1m[92m    Checking[0m great-protocol v0.1.0 (/home/runner/work/TUIGreatShell/TUIGreatShell/crates/protocol)
+[1m[92m    Checking[0m great-core v0.1.0 (/home/runner/work/TUIGreatShell/TUIGreatShell/crates/core)
+[1m[92m    Checking[0m great-tui v0.1.0 (/home/runner/work/TUIGreatShell/TUIGreatShell/crates/tui)
+[1m[92m    Checking[0m great-cli v0.1.0 (/home/runner/work/TUIGreatShell/TUIGreatShell/crates/cli)
+[1m[92m    Finished[0m `dev` profile [unoptimized + debuginfo] target(s) in 1.10s
