@@ -45,6 +45,12 @@ pub async fn run_agent(
                     break;
                 }
             }
+            UiCommand::SetAutoApprove(enabled) => {
+                agent.set_auto_approve(enabled);
+                if events.send(UiEvent::AutoApprove(enabled)).is_err() {
+                    break;
+                }
+            }
             UiCommand::Resume(path) => {
                 let event = match resume_session(&mut agent, &path) {
                     Ok(label) => UiEvent::SessionChanged(label),

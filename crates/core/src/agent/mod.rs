@@ -112,6 +112,7 @@ pub struct Agent {
     last_compaction_step: Option<usize>,
     identity: Option<AgentIdentity>,
     always_allowed: HashSet<String>,
+    auto_approve: bool,
 }
 
 impl Agent {
@@ -143,6 +144,7 @@ impl Agent {
             last_compaction_step: None,
             identity: None,
             always_allowed: HashSet::new(),
+            auto_approve: false,
         }
     }
 
@@ -211,6 +213,11 @@ impl Agent {
         self.context = context::ContextManager::new();
         self.todos = TodoList::default();
         self.session = session;
+    }
+
+    /// Skip approval prompts for tools that normally ask.
+    pub fn set_auto_approve(&mut self, enabled: bool) {
+        self.auto_approve = enabled;
     }
 
     /// Run one user turn until `call_finish` or a hard stop.
@@ -1047,7 +1054,7 @@ impl Agent {
     }
 
     async fn run_tool(&mut self, name: &str, arguments: Value) -> ToolOutput {
-        if tools::needs_approval(name) && !self.always_allowed.contains(name) {
+        if tools::needs_approval(name) && !self.always_allowed.contains(name) && !self.auto_approve {
             let request = ApprovalRequest {
                 tool: name.to_string(),
                 arguments: arguments.clone(),

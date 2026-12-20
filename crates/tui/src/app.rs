@@ -26,6 +26,7 @@ use crate::{
 pub enum UiCommand {
     Submit(String),
     SwitchModel(String),
+    SetAutoApprove(bool),
     Resume(PathBuf),
     NewSession,
     Quit,
@@ -51,6 +52,7 @@ pub enum UiEvent {
     },
     ModelChanged(String),
     SessionChanged(String),
+    AutoApprove(bool),
     Status(String),
 }
 
@@ -434,6 +436,7 @@ pub struct App {
     pub input: Input,
     pub focus: Focus,
     pub running: bool,
+    pub auto_approve: bool,
     pub status: String,
     pub should_quit: bool,
     pub dirty: bool,
@@ -466,6 +469,7 @@ impl App {
             input: Input::new(),
             focus: Focus::Input,
             running: false,
+            auto_approve: false,
             status: "ready".to_string(),
             should_quit: false,
             dirty: true,
@@ -642,6 +646,14 @@ impl App {
                 );
                 self.status = "session switched".to_string();
             }
+            UiEvent::AutoApprove(enabled) => {
+                self.auto_approve = enabled;
+                self.status = if enabled {
+                    "auto-approve ON".to_string()
+                } else {
+                    "auto-approve OFF".to_string()
+                };
+            }
             UiEvent::Status(text) => self.status = text,
         }
     }
@@ -743,6 +755,11 @@ impl App {
 
         if control && matches!(key.code, KeyCode::Char('c')) {
             self.should_quit = true;
+            return;
+        }
+
+        if control && matches!(key.code, KeyCode::Char('y')) {
+            self.set_auto_approve(!self.auto_approve, commands);
             return;
         }
 
@@ -943,6 +960,23 @@ impl App {
         }
     }
 
+    fn set_auto_approve(&mut self, enabled: bool, commands: &mpsc::Sender<UiCommand>) {
+        match commands.try_send(UiCommand::SetAutoApprove(enabled)) {
+            Ok(()) => {
+                self.auto_approve = enabled;
+                self.status = if enabled {
+                    "auto-approve ON: tools run without asking".to_string()
+                } else {
+                    "auto-approve OFF".to_string()
+                };
+                if enabled && self.approval.is_some() {
+                    self.resolve_approval(ApprovalDecision::AllowOnce);
+                }
+            }
+            Err(_) => self.status = "agent is not available".to_string(),
+        }
+    }
+
     fn handle_slash(&mut self, command: &str, commands: &mpsc::Sender<UiCommand>) {
         let mut parts = command.splitn(2, char::is_whitespace);
         let name = parts.next().unwrap_or_default();
@@ -1015,6 +1049,18 @@ impl App {
                 Ok(()) => self.status = "starting a new session...".to_string(),
                 Err(_) => self.status = "agent is not available".to_string(),
             },
+            "auto" => {
+                let enabled = match argument {
+                    "" => !self.auto_approve,
+                    "on" => true,
+                    "off" => false,
+                    _ => {
+                        self.status = "usage: /auto [on|off]".to_string();
+                        return;
+                    }
+                };
+                self.set_auto_approve(enabled, commands);
+            }
             other => self.status = format!("unknown command /{other}; try /help"),
         }
     }
@@ -1116,6 +1162,17 @@ mod tests {
         }
         app.submit(&tx);
         assert!(matches!(rx.try_recv(), Ok(UiCommand::NewSession)));
+    }
+
+    #[test]
+    fn auto_command_is_sent() {
+        let mut app = app();
+        let (tx, mut rx) = mpsc::channel(8);
+        for ch in "/auto on".chars() {
+            app.input.insert_char(ch);
+        }
+        app.submit(&tx);
+        assert!(matches!(rx.try_recv(), Ok(UiCommand::SetAutoApprove(true))));
     }
 
     #[test]
